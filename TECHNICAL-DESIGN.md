@@ -1,14 +1,15 @@
-# Kerbs | Technical design for review
+# Kerbs technical design
 
-**Draft 0.1 · 21 December 2026 · Not approved for implementation**
+## 1. Agreed workflow
 
-## 1. Decision to make
+Kerbs targets Civil 3D 2025 and uses a metre-based drawing without a unit prompt. The operator chooses a predefined profile for the run and selects the input polylines. The initial profile definitions will be supplied separately.
 
-Can we deliver independent BIM solids from the three sets of directed 2D paths, or must the kerbs rebuild with the corridor? For a snapshot deliverable, prefer direct construction from explicit, upright sections. If dynamic corridor ownership is required, revisit that choice before developing a solid builder. Neither the construction method nor the accuracy limits have been demonstrated in Civil 3D.
+- **Surface mode** takes plan coordinates from the selected 2D polylines and elevations at those coordinates from a user-selected Civil 3D surface. Exclude and report the entire source if coverage cannot be established anywhere along it or a required elevation fails. Continue with the other sources.
+- **Spatial mode** takes XYZ directly from the selected 3D polylines, including lines exported from a corridor. Preserve exported vertices and interpolate along their segments as needed. Fidelity depends on the export capturing the relevant bends and grades.
+- Show path direction and an interactive left/right preview in the drawing. The operator can flip sides in place, zoom to a focused path, and approve or skip paths while stepping through the batch. A bulk default fills unassigned sides while preserving individual choices. The operator can reverse a path within the review, which updates the arrows and clears its approval. Optional persistent markers go on a dedicated non-plotting layer so they can be erased together.
+- Generate independent native 3D solids for BIM visualization. Keep the source polylines, surface, road and corridor unchanged.
 
-**Confirmed workflow:** select paths and a finished surface → validate elevations → exclude and report the whole source on any sampling failure → review direction, side and section → generate solids for approved rows. Do not modify the roads. Proposed default: retain every source unchanged, including successes.
-
-**Critical dependency:** validation before assignment works only if the sampled line is independent of type and side. If the surface contact is offset, first preflight the source, then validate the actual contact after assignment. A change of side or type must then invalidate elevations as well as preview. Decide whether the initial source itself must also have coverage.
+The first version keeps sections upright in world Z. Superelevation-driven tilt and pavement overlap adjustments are deferred, along with automatic handling of sharp corners, closed loops, dropped kerbs and transitions.
 
 ## 2. Evidence from Solids_From_Polylines
 
@@ -24,76 +25,38 @@ Local source review at commit a597bd9; not a host test. Links point to the revie
 
 Reuse at the algorithm or adapter level first. The terrain helper is nested in the marking engine; avoid coupling the plug-ins or changing the reference repository.
 
-## 3. Options
+## 3. Solid construction
 
-Qualitative expectations, not benchmarks. Compare on the same test drawing before committing.
+Use corresponding upright sections and trial a ruled loft through them. Translate the sections to a local origin for construction and verify the resulting native solid after moving it into the drawing. Validate positive finite volume and section shape on the Windows host. A native loft is a provisional implementation choice pending those trials.
 
-| Method | Accuracy and reliability | Performance and model size | Maintenance |
-|---|---|---|---|
-| Corridor targets, profiles and assemblies; extract solids | Native design control if targets and assembly match the datum; frequency, corners and gaps still need checks | Setup and rebuild cost; additional baselines and regions | Best for design changes if the road team owns the corridor |
-| Explicit section stations and ruled spans | Controls orientation and correspondence; joins, seams and kernel validity need proof | Cost scales with sections and faces; independent solids | Preferred for snapshots; requires provenance and rerun rules |
-| Single native sweep on a draped path | Compact on smooth runs; frame rotation, grade breaks and tight turns may change the intended section | Potentially fewer operations and objects | Accept only if section cuts prove equivalence |
-| Closed triangulated shell converted to solid | Predictable facets; non-manifold edges, conversion failure and excessive faces are risks | Higher face count and export cost | Candidate fallback only if native solid and tolerance checks pass |
+An independent solid is a snapshot. Associate each successful output with its drawing source and record profile, side, direction and input mode. Flag an existing output on rerun to prevent duplicates. Replacement behavior and downstream BIM properties are open.
 
-A feature line can expose a draped reference for editing but does not itself produce the kerb. Avoid persistent intermediate objects unless requested.
+## 4. Geometry and coverage
 
-## 4. Geometry contract proposed for review
+- Work in WCS, with stations measured in horizontal metres from the stored start. Keep selected 2D line and bulge geometry and 3D polyline grade vertices. Reject unsupported or degenerate geometry with a per-source reason.
+- A profile outline uses lateral and vertical offsets from its anchor. For a plan tangent (tx, ty), left is (-ty, tx). Mirror the lateral placement for right and preserve the vertical axis and outline winding.
+- Include source vertices and grade events. Adapt arc spacing to angular limits and chord error. Use the plan-point and elevation-query approach in `Solids_From_Polylines` as a reference. Kerb-specific spacing and final error limits remain open. Implementation thresholds are provisional until the pilot.
+- In Surface mode, check continuous source-line coverage, including holes and boundary crossings, before generation. The adapter handles visible TIN faces and grid cells. Volume surfaces are reported as unverified. Point sampling alone does not establish continuous coverage. If coverage cannot be proven for the chosen surface type or any required query fails, exclude that path. In Spatial mode there is no surface coverage check.
+- Carry enough plan geometry through preview and output for the selected side to be visible. Check small direction changes at segment joins and report geometry that needs a deferred corner treatment.
 
-- Work in WCS, station by **horizontal** length from the stored first vertex, including the closing segment once. Transform object coordinates before evaluation. Initially accept horizontal lightweight line/bulge polylines; flag other entities rather than silently flattening. Ignore constant source Z for road levels only by agreement.
-- Define each versioned profile by units, closed ordered outline, identified surface contact, positive lateral direction into the kerb, vertical offsets, and any curved edges. Confirm whether bedding or backing is separate. Validate area, winding, closure and intersections. Convert once to drawing units; stop on unknown scale.
-- For unit plan tangent (tx,ty), left is (-ty,tx), right its negative. Facing east, left is north. With contact on the path, place each section point at path XY plus its signed lateral offset along the chosen normal, and road Z plus its vertical offset. Mirror laterally, never upside down; correct winding. Proposed vertical axis is world Z, not the 3D path normal. This preserves vertical upstand, not slope-normal thickness. A crossfall-following section needs a second slope definition.
-- Keep endpoints, vertices, tangencies, grade events and seam mandatory. On straight runs within one planar TIN face, linear Z is exact. Intersect original lines/arcs with visible triangle edges and coverage boundaries, sort by station, and classify every intervening interval, including holes. Handle edge-coincident runs and vertex hits explicitly. Query mandatory points and interval interiors; never merge away a gap. If the host cannot establish continuous coverage, report unverified rather than claiming point samples prove it.
-- For arcs, constrain plan sagitta using the largest swept radius R: R × (1 − cos(Δθ/2)) ≤ allowed plan error. Also cap angle and station spacing. Inside one TIN plane, elevation interpolation error is bounded by plane gradient magnitude times contact-arc sagitta. Refine against vertical tolerance as well; use independent intermediate checks. Tight inside offsets reaching the centre or causing folds require review. Stop and report if limits cannot be met within resource or kernel constraints.
-- Keep separate budgets for plan, elevation, profile approximation and final solid deviation; reserve error for construction. Numerical coincidence and minimum viable edge thresholds are not accuracy allowances. Calibrate in drawing units on survey-scale coordinates; construct near a local origin and verify after placement.
-- At discontinuous tangents use incoming/outgoing frames. Test shared bisector mitres with a limit on extension and footprint intersections. Reject reversals, excessive mitres and unresolved junctions rather than rounding or bridging. Closed loops need a matching seam, not end caps. Treat separate sources independently; flag near gaps and overlapping footprints. Do not infer a taper between types.
+## 5. Implementation and host verification
 
-## 5. Architecture and operator flow
+The [implementation plan](IMPLEMENTATION-PLAN.md) defines file ownership, shared contracts and the agent handoffs. Keep selection and Autodesk objects within the command and transaction scope. Use value data for sampling and profile placement. Validate each source independently. Commit the output and its provenance in one transaction per source and continue after an independent source fails.
 
-Use the existing [.NET 8 Windows project](./Kerbs.csproj) subject to host compatibility. Keep Autodesk objects in document-bound command/transaction scope; pass immutable values to the geometry core.
+Run `KERBS` in Civil 3D 2025 on Windows with a representative DWG. Verify a flat straight run against section area times length, a graded arc against section cuts, and a 3D corridor export against its vertices. Check both sides, slope changes, a surface hole shorter than nominal spacing, surface boundaries, cancellation, a mixed-success batch, rerun detection and large drawing coordinates.
 
-1. **Drawing adapter:** select one surface and multiple sources. Snapshot document identity, handles, layer, ordered geometry, units and surface revision evidence. Deduplicate selections. Check malformed segments, self-crossings, coincident lines/arcs and duplicates including reversed paths and shifted loop starts. Use bounding boxes before exact tests. Distinguish a shared endpoint from overlap.
-2. **Surface adapter and station planner:** produce stations, tangents, elevations and coverage evidence under §4. Any failed required query excludes the entire path, even if later points succeed. No extrapolation, splitting around gaps or substitution. Keep excluded rows in a separate navigable report.
-3. **Batch controller:** one row per handle with layer, length, closure, type, side, inclusion, status and reason. Filter by source set or layer. Apply bulk assignments to selected rows with explicit protection for overrides. Never assume left means outside a loop. Require both assignments before Ready.
-4. **Modeless review:** select/highlight, zoom, previous/next and next failure. Draw transient tangent arrows and a distinct side tick, footprint and representative section cuts from the same station data as generation. Label the seam. Clear graphics on close, cancellation or document switch. Revalidate affected rows on edits; block stale generation. Recheck surface and source before writing, resampling if revision tracking is unreliable.
-5. **Solid adapter:** test ruled construction between corresponding sections, cap open ends and check joins. Compare against a controlled shell if needed. Avoid assuming that repeated Boolean unions are reliable. Check native solid type, nonzero positive volume, expected extents, section cuts and seam continuity. No mesh-only success. Roll back all pieces of a failed source; continue independent rows. Propose cancellation between rows with completed rows retained.
-6. **BIM writer and report:** commit geometry and identifying data together. Record source, surface, type/version, side, settings and output handles. Report counts and per-source stage, reason, station/XY when available, and fallback used. Detect prior outputs before reruns; default to flagging rather than overwriting or duplicating.
+## 6. Decision register
 
-## 6. Bounded work packages
-
-D0 is complete. D1 is in progress. D1 is discussion and documentation only. **No implementation without a separate go-ahead.** Each later row is a separate work session; stop at its exit check.
-
-| ID | Read only | Activity → exit evidence |
-|---|---|---|
-| D0 | Brief and targeted reference files | Record findings, options and unknowns → this draft |
-| D1 | §7 and supplied examples | Resolve decisions in rounds → user-reviewed contract and acceptance values |
-| P1 | Approved datum, host and output decisions; §3 | Windows feasibility test on straight, graded arc, corner and loop → measured cuts, valid solid and chosen builder |
-| P2 | §4 and profile examples | Isolate path/profile math → direction, reversal, radius, seam and duplicate tests |
-| P3 | §4 coverage rules and reference terrain helper | Implement surface adapter → known plane, breakline, hidden hole, edge and outside tests; measure query cost |
-| P4 | P1 choice and P2/P3 value contracts | Build and validate solids → independent section checks, junctions, rollback and failure cases |
-| P5 | §5 steps 1–4 and reference dialog events | Review interface → bulk/override, graphics cleanup, exclusions and stale-state walkthrough |
-| P6 | §5 steps 5–6 and BIM decisions | Integrate output → rerun, cancellation, undo, metadata and export checks |
-| P7 | Acceptance matrix and representative DWG | Pilot all three types → measured error, runtime, file growth, failure report and user sign-off |
-
-**Context budget:** keep one short handoff per package: decision IDs and values, changed interfaces, fixture IDs, measured result, blockers and next task. Start the next session with that handoff and the indicated section, not the full chat, DWG dump or reference repository. Store detailed logs separately. Reopen only decisions affected by new evidence.
-
-**Acceptance examples:** a flat straight run must have volume equal to section area × plan length within agreed tolerance. Reversing a path and swapping side must preserve physical geometry. A gap shorter than nominal spacing must still exclude the entire source. Check inner and outer edges on both arc signs, a sloping plane, grade break, acute bend, closed island and large coordinates. Test a mixed batch with one failed row and no orphan geometry. Benchmark on agreed hardware and drawing size; Linux build success alone cannot validate Civil 3D.
-
-## 7. Open decision register
-
-All entries are open. Record answers here before finalising; suggested defaults are not commitments.
-
-| ID | Question | Proposed starting point |
-|---|---|---|
-| A1 | What does each line represent, and where is road Z taken? | Mark plan reference and surface contact separately on each section. |
-| A2 | What are the three profiles, units, radii, upstands and included components? | Supply dimensioned sketches or DWG sections; identify any variable height. |
-| A3 | Vertical, crossfall-following or normal to 3D grade? Where must coverage exist? | Upright; continuous contact-line coverage, not full footprint unless specified. |
-| A4 | Static BIM issue or live corridor dependency? | Independent native solids with controlled reruns. |
-| B1 | Civil 3D release, drawing units, surface class, references and source entity types? | One resolved finished TIN; confirm data shortcuts, boundaries and rebuild behaviour. |
-| B2 | Maximum XY, Z, section and volume errors? Are facets acceptable? | Use project BIM specification; no inherited marking tolerances. |
-| B3 | How are sets identified, and is side encoded? | Layer suggestions if unambiguous; explicit review and overrides. |
-| B4 | Required corners, loops, dropped kerbs, transitions, gap and overlap policy? | Flag ambiguous cases; agree examples and mitre limits. |
-| C1 | One solid per path, per construction length, or multiple pieces? | Prefer one per path if reliable; agree fallback segmentation. |
-| C2 | Output layers, materials, property sets, exchange format and rerun ownership? | Confirm downstream viewer and required identifiers before choosing storage. |
-| C3 | Typical and largest batches, runtime target, undo, reporting and saved rules? | Supply representative DWG and expected results; agree pilot thresholds. |
-
-Review A first because it changes the sampling and modelling strategy. Then settle B against examples and C against the BIM delivery requirements. Distinguish user decisions from feasibility questions that only P1 can answer.
+| ID | Decision or open item |
+|---|---|
+| A1 | User-selected 2D polylines with Z sampled at the path XY, or user-selected 3D polylines supplying XYZ. |
+| A2 | One predefined profile selected per run. Project section definitions and dimensions are pending separately. |
+| A3 | Upright world-Z sections. Continuous path coverage in Surface mode. Superelevation tilt deferred. |
+| A4 | Independent native 3D solids for BIM visualization. |
+| B1 | Civil 3D 2025 with matching assemblies, metre-based drawing, user-selected surface in 2D mode, per-source exclusion on insufficient coverage or elevation failure. |
+| B2 | Refer to `Solids_From_Polylines` for station and surface elevation logic. Confirm spacing, tolerances and allowable facets during the pilot. |
+| B3 | Choose the side with immediate drawing feedback before generation. |
+| B4 | Sharp corners, closed loops, dropped kerbs and transitions are deferred. |
+| C1 | A single native solid per source is the initial implementation choice. Confirm segmentation needs after host trials. |
+| C2 | Output layer conventions, BIM properties, exchange format and replacement ownership are open. |
+| C3 | Representative drawing sizes, benchmark targets and production handoff requirements are open. |

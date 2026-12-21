@@ -1,29 +1,19 @@
 # Kerbs
 
-**Design review in progress.** Start with the [technical design](./TECHNICAL-DESIGN.md), especially sections 6 and 7. The plug-in is still a starter scaffold.
+Kerbs is a Civil 3D 2025 plug-in for creating independent native 3D solids for BIM visualization. See the [technical design](TECHNICAL-DESIGN.md) and [implementation plan](IMPLEMENTATION-PLAN.md).
 
-## Standalone checkout
+## Run
 
-Documentation edits need no Civil 3D installation. For builds outside Codespaces, supply the matching Autodesk reference assemblies separately and pass `-p:C3DAssembliesPath="C:/path/to/assemblies"` to the build command below. The repository does not include Autodesk binaries.
+Enter `KERBS` in a metre-based drawing. Choose **Surface** for 2D polylines with elevations from a selected surface, or **Spatial** for 3D polylines with XYZ from the linework. A 3D polyline exported from a corridor can be selected in Spatial mode. Review the direction and side in the drawing before finishing the batch. Use **Direction** to reverse the focused path for this run. Use **Markers** to place arrows along the eligible paths on a dedicated non-plotting `KERBS-DIRECTION` layer. The command prints the layer name so you can select and erase the arrows together. Surface types whose coverage cannot be verified are reported as unsupported. The command reports each excluded source and continues with eligible sources.
+
+The project profile catalogue in `KerbProfiles.cs` is empty pending the section definitions. Input validation and side preview are available in that state. Solid generation becomes available when profiles are supplied. Previously generated outputs are flagged on reruns so they can be reviewed before regenerating.
 
 ## Build and load
 
-AutoCAD Civil 3D .NET plug-in targeting `net8.0-windows`.
-
-The project references the Civil 3D assemblies from
-`.devcontainer/C3D ASSEMBLIES` through `Directory.Build.props`. Set
-`C3DAssembliesPath` to a different local assembly folder when building outside
-the workspace default.
-
-Build the Civil 3D bundle from this project directory:
+The project targets `net8.0-windows` and references Autodesk libraries from `.devcontainer/C3D ASSEMBLIES` by default. The repository does not include those binaries. Supply the Civil 3D 2025 reference assemblies and set `C3DAssembliesPath` to their directory.
 
 ```powershell
-dotnet build Kerbs.csproj -c Release
+dotnet build Kerbs.csproj -c Release -p:C3DAssembliesPath="C:/path/to/assemblies"
 ```
 
-The generated bundle is `bin/Release/Kerbs.bundle`. Copy the entire bundle to
-`%AppData%\Autodesk\ApplicationPlugins`, then restart Civil 3D. The generated
-project currently exposes the `C3DHELLO` command as a starter command.
-
-Codespaces runs Linux and cannot load the plug-in into Civil 3D. Validate the
-bundle on a Windows machine with a compatible Civil 3D release.
+Copy `bin/Release/Kerbs.bundle` to `%AppData%\Autodesk\ApplicationPlugins` and restart Civil 3D 2025. Run the host checks in the implementation plan on Windows with a representative drawing.

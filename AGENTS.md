@@ -1,9 +1,7 @@
-# Kerbs handoff
+# Kerbs agent handoff
 
-Start with [the design draft](./TECHNICAL-DESIGN.md), sections 6–7. D0 (reference review) is complete. D1 (requirements review) is active. No kerb implementation has been authorised; the existing command is a template.
+The Civil 3D 2025 workflow is implemented for pilot verification. Project kerb profiles will be supplied separately. Start the next verification session with the Windows host checks in the implementation plan. Start with your assigned row in [the implementation plan](IMPLEMENTATION-PLAN.md) and the shared types in `KerbContracts.cs`.
 
-1. Resolve A1–A4 first: line datum, three dimensioned profiles, orientation and coverage, then output lifecycle. No answers have been confirmed yet.
-2. Review B (accuracy and exceptions), then C (batch and BIM delivery). Record decisions by ID in the draft, distinguishing user requirements from proposals and host tests.
-3. Present the revised design to the user before finalising. Start implementation only when requested.
+The integration agent assigns file ownership and resolves contract changes. Edit only your assigned files. Read the design or pinned reference code only where your work package calls for it. Keep Autodesk objects within the Civil 3D adapter, document and transaction scope. Keep drawing geometry and reference surfaces untouched. No package publishes or merges changes independently.
 
-For each subsequent package, read only its relevant sections and dependencies. Update this handoff with the current phase, evidence, unresolved decisions and next task. Reference links in section 2 are pinned; no sibling checkout is required for design review.
+At handoff, report files changed, the behavior delivered, checks and results, and unresolved dependencies. Distinguish compile checks from Civil 3D host tests.

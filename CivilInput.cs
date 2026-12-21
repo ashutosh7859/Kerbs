@@ -3,6 +3,7 @@ using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
 using Autodesk.AutoCAD.Geometry;
 using AcadException = Autodesk.AutoCAD.Runtime.Exception;
+using AcadErrorStatus = Autodesk.AutoCAD.Runtime.ErrorStatus;
 using CivilSurface = Autodesk.Civil.DatabaseServices.Surface;
 using GridSurface = Autodesk.Civil.DatabaseServices.GridSurface;
 using TinSurface = Autodesk.Civil.DatabaseServices.TinSurface;
@@ -11,7 +12,7 @@ namespace Kerbs;
 
 internal static class CivilInput
 {
-    internal static PreparedBatch? Prepare(Document document, InputMode mode, double maximumLateralOffset = 0)
+    internal static PreparedBatch? Prepare(Document document, InputMode mode, double maximumLateralOffset, KerbRunLog log)
     {
         Editor editor = document.Editor;
         var pathOptions = new PromptSelectionOptions
@@ -36,23 +37,60 @@ internal static class CivilInput
             surfaceId = surfaceSelection.ObjectId;
         }
 
+        try
+        {
+            return PrepareSelected(document, mode, maximumLateralOffset, log, selection.Value.GetObjectIds(), surfaceId);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or AcadException { ErrorStatus: AcadErrorStatus.UserBreak })
+        {
+            editor.WriteMessage("\nKerb preparation cancelled.");
+            return null;
+        }
+    }
+
+    private static PreparedBatch PrepareSelected(Document document, InputMode mode, double maximumLateralOffset,
+        KerbRunLog log, ObjectId[] selected, ObjectId surfaceId)
+    {
         using Transaction transaction = document.Database.TransactionManager.StartTransaction();
         var sources = new List<PathSource>();
         var rejected = new List<RejectedPath>();
         var paths = new List<PreparedPath>();
-        foreach (ObjectId id in selection.Value.GetObjectIds().Distinct())
+        var unique = selected.Distinct().ToArray();
+        log.Write("selection", new { selected = unique.Length, surface = surfaceId.IsNull ? null : surfaceId.Handle.ToString() });
+        var outputsByOwner = new Dictionary<ObjectId, Dictionary<ObjectId, string>>();
+        using (var progress = new PreparationProgress("Reading selected kerb paths", unique.Length))
         {
-            string handle = id.Handle.ToString();
-            try
+            foreach (ObjectId id in unique)
             {
-                DBObject entity = transaction.GetObject(id, OpenMode.ForRead);
-                sources.Add(mode == InputMode.Surface2D
-                    ? Read2D(entity, handle)
-                    : Read3D(entity, handle, transaction));
-            }
-            catch (Exception exception) when (IsInputFailure(exception))
-            {
-                rejected.Add(new(handle, exception.Message));
+                progress.Advance();
+                string handle = id.Handle.ToString();
+                try
+                {
+                    DBObject entity = transaction.GetObject(id, OpenMode.ForRead);
+                    var source = mode == InputMode.Surface2D
+                        ? Read2D(entity, handle)
+                        : Read3D(entity, handle, transaction);
+                    log.Write("source_read", new
+                    {
+                        handle,
+                        segments = source.Segments.Count,
+                        arcs = source.Segments.Count(segment => segment.Bulge != 0)
+                    });
+                    if (KerbOutput.FindPriorOutput(transaction, (Entity)entity, outputsByOwner,
+                        PreparationProgress.CheckCancellation) is string existing)
+                    {
+                        rejected.Add(new(handle, $"Existing Kerbs solid {existing} was retained."));
+                        log.Write("existing_output", new { handle, existing });
+                    }
+                    else
+                    {
+                        sources.Add(source);
+                    }
+                }
+                catch (Exception exception) when (IsInputFailure(exception))
+                {
+                    rejected.Add(new(handle, exception.Message));
+                }
             }
         }
 
@@ -62,12 +100,18 @@ internal static class CivilInput
             try
             {
                 DBObject surface = transaction.GetObject(surfaceId, OpenMode.ForRead);
+                log.Write("surface_read_started", new
+                {
+                    type = surface is TinSurface ? "tin" : surface is GridSurface ? "grid" : "unsupported"
+                });
+                document.Editor.WriteMessage("\nReading surface geometry and borders. Press Esc to cancel preparation.");
                 coverage = surface switch
                 {
                     TinSurface tin => SurfaceCoverage.Read(tin, document.Database),
                     GridSurface grid => SurfaceCoverage.Read(grid, document.Database),
                     _ => throw new InvalidOperationException($"Surface type {surface.GetType().Name} is unsupported. Select a TIN or grid surface.")
                 };
+                log.Write("surface_read_finished", new { });
             }
             catch (Exception exception) when (IsInputFailure(exception))
             {
@@ -78,8 +122,10 @@ internal static class CivilInput
         }
 
         var uniqueSources = new Dictionary<(Point3, Point3, int), List<PathSource>>();
+        using var pathProgress = new PreparationProgress("Validating kerb paths", sources.Count);
         foreach (PathSource source in sources)
         {
+            pathProgress.Advance();
             try
             {
                 Point3 start = source.Segments[0].Start;
@@ -95,6 +141,7 @@ internal static class CivilInput
                     : PathGeometry.Prepare(source, coverage.ElevationAt, coverage.GetBreakFractions,
                         maximumLateralOffset: maximumLateralOffset);
                 paths.Add(path);
+                log.Write("path_ready", new { source.Handle, stations = path.Stations.Count });
 
                 if (forward == null)
                 {
@@ -184,5 +231,6 @@ internal static class CivilInput
     }
 
     private static bool IsInputFailure(Exception exception) =>
-        exception is AcadException or ArgumentException or InvalidOperationException or ArithmeticException;
+        exception is AcadException { ErrorStatus: not AcadErrorStatus.UserBreak }
+            or ArgumentException or InvalidOperationException or ArithmeticException;
 }

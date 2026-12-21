@@ -8,7 +8,7 @@
    - **Surface** uses the XY of open, horizontal lightweight 2D polylines and takes elevations from a selected Civil 3D TIN or grid surface.
    - **Spatial** uses the XYZ of open, standard 3D polylines, including corridor exports.
 2. Choose one kerb type for the batch. Edit its dimensions in **millimetres**, check the preview at the road-edge datum, and select **Use section**. **Reset defaults** restores the provisional values for that type. The reference sketches contain no numeric dimensions.
-3. Select the polylines. In Surface mode, also select the reference surface. The command reports an excluded path by drawing handle and reason when continuous coverage cannot be verified or a required elevation lookup fails.
+3. Select the polylines. In Surface mode, also select the reference surface. The command shows progress during preparation. Press Esc to cancel. Paths with existing Kerbs solids, insufficient coverage, or failed elevation queries are reported by handle before review.
 4. Review the eligible paths, approve the ones to generate, and choose **Finish**.
 
 ## Profile fields
@@ -27,12 +27,18 @@ Cyan arrows show direction, orange ticks show the selected side, and magenta lin
 
 | Control | Action |
 | --- | --- |
-| **Left / Right** | Set the side relative to the current path direction and refresh its preview. |
+| **Left / Right** | Set the side relative to the current path direction and refresh its preview. A side that makes adjacent sections fold or reaches an arc centre cannot be approved. |
 | **Direction** | Reverse the focused path for this run. The source polyline stays as drawn. Review and approve the new direction before generation. |
 | **Markers** | Place removable arrows along eligible paths on a dedicated non-plotting layer. The command prints the layer name. Select that layer’s arrow entities and erase them when finished. |
-| **Bulk** | Set a default side for pending paths that have no side yet. Each path still requires approval. |
+| **Bulk** | Set a default side for pending paths that have no side yet. Each path still requires approval. Esc closes the Bulk picker and returns to the current path with earlier approvals intact. |
 | **Previous / Next / Zoom** | Navigate the batch or fit the focused path in the view. |
 | **Approve / Skip** | Mark the focused path and advance to the next pending path. Approve requires a side. |
 | **Finish / Esc** | Finish generates solids for approved paths. Esc cancels review. Arrows saved with Markers are drawing entities and can be erased separately. |
 
 Generation reports each new solid by handle and identifies paths it skipped. A failed path leaves no partial solid and the batch can continue. On a rerun, Kerbs reports an existing matching solid and retains it.
+
+## Share pilot feedback
+
+Each run writes a local JSON Lines (`.jsonl`) usage log to `%LOCALAPPDATA%\Kerbs\Logs`. The command prints the full log location. The file updates as the run progresses. To report a test run, share that file and describe what you expected to happen.
+
+The log includes timestamps and elapsed times, mode, profile settings, drawing handles, segment and station counts, review choices, and fixed result codes. It contains no project coordinates, drawing names, drawing paths, DWG geometry, or raw error text. Kerbs does not upload the file.

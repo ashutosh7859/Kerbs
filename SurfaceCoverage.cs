@@ -1,74 +1,22 @@
-using Autodesk.AutoCAD.DatabaseServices;
-using Autodesk.AutoCAD.Geometry;
-using Autodesk.Civil;
-using Autodesk.Civil.DatabaseServices;
-using AcadException = Autodesk.AutoCAD.Runtime.Exception;
-using CivilSurface = Autodesk.Civil.DatabaseServices.Surface;
-using DBObject = Autodesk.AutoCAD.DatabaseServices.DBObject;
-
 namespace Kerbs;
 
-internal sealed class SurfaceCoverage
+internal sealed partial class SurfaceCoverage
 {
     private const int MaximumCuts = 20_000;
     private const double ElevationTolerance = 0.001;
 
     private readonly Func<Point3, double> lookupElevation;
+    private readonly Action? checkCancellation;
     private readonly SpatialIndex<Face> faces;
     private readonly SpatialIndex<Edge> borders;
 
-    private SurfaceCoverage(Func<Point3, double> lookupElevation, List<Face> faces, List<Edge> borders)
+    private SurfaceCoverage(Func<Point3, double> lookupElevation, List<Face> faces, List<Edge> borders,
+        Action? checkCancellation)
     {
         this.lookupElevation = lookupElevation;
-        this.faces = new(faces, face => face.Bounds);
-        this.borders = new(borders, edge => edge.Bounds);
-    }
-
-    internal static SurfaceCoverage Read(TinSurface surface, Database database)
-    {
-        var faces = new List<Face>();
-        using (TinSurfaceTriangleCollection triangles = surface.GetTriangles(false))
-        {
-            foreach (TinSurfaceTriangle triangle in triangles)
-            {
-                using var face = triangle;
-                using var a = face.Vertex1;
-                using var b = face.Vertex2;
-                using var c = face.Vertex3;
-                faces.Add(new Face(ToPoint(a.Location), ToPoint(b.Location), ToPoint(c.Location)));
-            }
-        }
-
-        if (faces.Count == 0)
-            throw new InvalidOperationException("The TIN has no visible triangles.");
-        return new SurfaceCoverage(point => LookupElevation(surface, point), faces,
-            ReadBorders(database, () => surface.ExtractBorder(SurfaceExtractionSettingsType.Plan)));
-    }
-
-    internal static SurfaceCoverage Read(GridSurface surface, Database database)
-    {
-        var faces = new List<Face>();
-        var cells = surface.GetCells(false);
-        foreach (GridSurfaceCell cell in cells)
-        {
-            using var gridCell = cell;
-            using var topLeft = gridCell.TopLeftVertex;
-            using var topRight = gridCell.TopRightVertex;
-            using var bottomLeft = gridCell.BottomLeftVertex;
-            using var bottomRight = gridCell.BottomRightVertex;
-            Point3 a = ToPoint(topLeft.Location);
-            Point3 b = ToPoint(topRight.Location);
-            Point3 c = ToPoint(bottomRight.Location);
-            Point3 d = ToPoint(bottomLeft.Location);
-            var grid = new GridGrade(a, b, c, d);
-            faces.Add(new Face(a, b, c, grid));
-            faces.Add(new Face(a, c, d, grid));
-        }
-
-        if (faces.Count == 0)
-            throw new InvalidOperationException("The grid has no visible cells.");
-        return new SurfaceCoverage(point => LookupElevation(surface, point), faces,
-            ReadBorders(database, () => surface.ExtractBorder(SurfaceExtractionSettingsType.Plan)));
+        this.checkCancellation = checkCancellation;
+        this.faces = new(faces, face => face.Bounds, checkCancellation);
+        this.borders = new(borders, edge => edge.Bounds, checkCancellation);
     }
 
     internal double ElevationAt(Point3 point)
@@ -79,45 +27,34 @@ internal sealed class SurfaceCoverage
         return elevation;
     }
 
-    private static double LookupElevation(CivilSurface surface, Point3 point)
-    {
-        try
-        {
-            return surface.FindElevationAtXY(point.X, point.Y);
-        }
-        catch (PointNotOnEntityException exception)
-        {
-            throw new InvalidOperationException($"The surface has no elevation at {Location(point)}.", exception);
-        }
-        catch (Exception exception) when (exception is AcadException or ArgumentException or InvalidOperationException)
-        {
-            throw new InvalidOperationException($"Surface elevation lookup failed at {Location(point)}. {exception.Message}", exception);
-        }
-
-    }
-
     internal IReadOnlyList<double> GetBreakFractions(PathSegment segment)
     {
         var curve = new SegmentPlan(segment);
-        var edges = new HashSet<Edge>(borders.Find(curve.SearchBounds));
-        foreach (Face face in faces.Find(curve.SearchBounds))
-        {
-            if (face.AB.Bounds.Intersects(curve.SearchBounds))
-                edges.Add(face.AB.Ordered);
-            if (face.BC.Bounds.Intersects(curve.SearchBounds))
-                edges.Add(face.BC.Ordered);
-            if (face.CA.Bounds.Intersects(curve.SearchBounds))
-                edges.Add(face.CA.Ordered);
-            if (face.Grid != null && face.Grid.OtherDiagonal.Bounds.Intersects(curve.SearchBounds))
-                edges.Add(face.Grid.OtherDiagonal.Ordered);
-        }
-
+        var edges = new HashSet<Edge>();
         var cuts = new SortedSet<double> { 0, 1 };
-        foreach (Edge edge in edges)
+        int candidateCount = 0;
+
+        void AddEdge(Edge edge)
         {
+            if ((candidateCount++ & 255) == 0)
+                checkCancellation?.Invoke();
+            if (!edge.Bounds.Intersects(curve.SearchBounds) || !edges.Add(edge.Ordered))
+                return;
+
             curve.Intersect(edge, cuts);
             if (cuts.Count > MaximumCuts)
                 throw new InvalidOperationException("Continuous coverage is unverified because the path exceeds the surface crossing limit.");
+        }
+
+        foreach (Edge edge in borders.Find(curve.SearchBounds))
+            AddEdge(edge);
+        foreach (Face face in faces.Find(curve.SearchBounds))
+        {
+            AddEdge(face.AB);
+            AddEdge(face.BC);
+            AddEdge(face.CA);
+            if (face.Grid != null)
+                AddEdge(face.Grid.OtherDiagonal);
         }
 
         // Coverage is constant between these analytic intersections. Do not merge nearby
@@ -126,6 +63,8 @@ internal sealed class SurfaceCoverage
         double start = 0;
         foreach (double end in cuts.Skip(1))
         {
+            if ((candidateCount++ & 255) == 0)
+                checkCancellation?.Invoke();
             double middle = start + (end - start) / 2;
             Point3 world = PathGeometry.Evaluate(segment, middle);
             if (middle <= start || middle >= end)
@@ -189,79 +128,6 @@ internal sealed class SurfaceCoverage
                 inside = !inside;
         }
         return inside;
-    }
-
-    private static List<Edge> ReadBorders(Database database, Func<ObjectIdCollection> extract)
-    {
-        var result = new List<Edge>();
-        using Transaction scratch = database.TransactionManager.StartTransaction();
-        try
-        {
-            using ObjectIdCollection ids = extract();
-            foreach (ObjectId id in ids)
-            {
-                List<XY> points = ReadBorder(scratch.GetObject(id, OpenMode.ForRead), scratch);
-                for (int i = 0; i < points.Count; i++)
-                {
-                    XY a = points[i];
-                    XY b = points[(i + 1) % points.Count];
-                    if (a != b)
-                        result.Add(new Edge(a, b).Ordered);
-                }
-            }
-        }
-        finally
-        {
-            // ExtractBorder adds entities to this drawing. Roll back even if a loop is unusable.
-            scratch.Abort();
-        }
-
-        if (result.Count == 0)
-            throw new InvalidOperationException("Civil 3D returned no closed plan borders for the surface.");
-        return result;
-    }
-
-    private static List<XY> ReadBorder(DBObject entity, Transaction transaction)
-    {
-        var points = new List<XY>();
-        bool closed;
-        switch (entity)
-        {
-            case Polyline polyline:
-                closed = polyline.Closed;
-                for (int i = 0; i < polyline.NumberOfVertices; i++)
-                {
-                    if (polyline.GetBulgeAt(i) != 0)
-                        throw new InvalidOperationException("Civil 3D returned a curved surface border.");
-                    points.Add(XY.Of(ToPoint(polyline.GetPoint3dAt(i))));
-                }
-                break;
-
-            case Polyline3d polyline when polyline.PolyType == Poly3dType.SimplePoly:
-                closed = polyline.Closed;
-                foreach (ObjectId id in polyline)
-                    points.Add(XY.Of(ToPoint(((PolylineVertex3d)transaction.GetObject(id, OpenMode.ForRead)).Position)));
-                break;
-
-            default:
-                throw new InvalidOperationException($"Civil 3D returned a surface border of type {entity.GetType().Name}.");
-        }
-
-        if (points.Count > 1 && points[0] == points[^1])
-        {
-            points.RemoveAt(points.Count - 1);
-            closed = true;
-        }
-        if (!closed || points.Distinct().Count() < 3)
-            throw new InvalidOperationException("Civil 3D returned an open or degenerate surface border.");
-        return points;
-    }
-
-    private static Point3 ToPoint(Point3d p)
-    {
-        if (!double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(p.Z))
-            throw new InvalidOperationException("Civil 3D returned a surface vertex with invalid coordinates.");
-        return new Point3(p.X, p.Y, p.Z);
     }
 
     private static string Location(Point3 point) => $"X={point.X:G17}, Y={point.Y:G17}";
@@ -385,6 +251,7 @@ internal sealed class SurfaceCoverage
     {
         private readonly PathSegment local;
         private readonly XY chord;
+        private readonly XY destination;
         private readonly XY tangent;
         private readonly double sweep;
         private readonly double signedCurvature;
@@ -395,8 +262,8 @@ internal sealed class SurfaceCoverage
         internal SegmentPlan(PathSegment segment)
         {
             Origin = XY.Of(segment.Start);
-            XY end = XY.Of(segment.End);
-            chord = end - Origin;
+            destination = XY.Of(segment.End);
+            chord = destination - Origin;
             local = new PathSegment(new Point3(0, 0, 0), new Point3(chord.X, chord.Y, 0), segment.Bulge);
 
             length = PathGeometry.GetPlanLength(segment);
@@ -411,7 +278,7 @@ internal sealed class SurfaceCoverage
             // For a minor arc, the chord box expanded by sagitta encloses the whole arc.
             // Arc length is a conservative expansion for a major arc.
             double pad = Math.Abs(segment.Bulge) <= 1 ? chordLength * (Math.Abs(segment.Bulge) / 2) : length;
-            SearchBounds = Bounds.Between(Origin, end).Expand(pad);
+            SearchBounds = Bounds.Between(Origin, destination).Expand(pad);
         }
 
         internal XY LocalPoint(double fraction) => XY.Of(PathGeometry.Evaluate(local, fraction));
@@ -468,6 +335,21 @@ internal sealed class SurfaceCoverage
             double qa = signedCurvature * d.Dot(d);
             double qb = 2 * Math.FusedMultiplyAdd(signedCurvature, a.Dot(d), -d.Y);
             double qc = Math.FusedMultiplyAdd(signedCurvature, a.Dot(a), -2 * a.Y);
+            // The source endpoints are already cuts. If an edge contains either exactly,
+            // factor out that known root instead of producing a nearby rounded duplicate.
+            // Solve for the other root because this same edge can cross the arc twice.
+            double? sourceStart = EdgeParameter(Origin);
+            double? sourceEnd = EdgeParameter(destination);
+            if (sourceStart.HasValue && sourceEnd.HasValue)
+                return;
+            if ((sourceStart ?? sourceEnd) is double knownRoot && qa != 0)
+            {
+                double otherRoot = knownRoot >= 0.5 ? qc / qa / knownRoot : -qb / qa - knownRoot;
+                if (otherRoot != knownRoot)
+                    AddRoot(otherRoot);
+                return;
+            }
+
             double discriminant = DifferenceOfProducts(qb, qb, 4 * qa, qc);
             if (!double.IsFinite(discriminant) || qa == 0)
                 throw new InvalidOperationException("Continuous coverage is unverified at a numerically unresolved arc crossing.");
@@ -488,6 +370,22 @@ internal sealed class SurfaceCoverage
             {
                 if (fraction is > 0 and < 1)
                     cuts.Add(fraction);
+            }
+
+            double? EdgeParameter(XY point)
+            {
+                if (point == edge.A)
+                    return 0;
+                if (point == edge.B)
+                    return 1;
+
+                XY offset = point - edge.A;
+                if (offset.Cross(vector) != 0)
+                    return null;
+                double fraction = Math.Abs(vector.X) >= Math.Abs(vector.Y)
+                    ? offset.X / vector.X
+                    : offset.Y / vector.Y;
+                return fraction is >= 0 and <= 1 ? fraction : null;
             }
 
             void AddRoot(double alongEdge)
@@ -549,9 +447,11 @@ internal sealed class SurfaceCoverage
         private sealed record Node(Bounds Bounds, int Start, int Count, Node? Left, Node? Right);
         private readonly (T Value, Bounds Bounds)[] entries;
         private readonly Node root;
+        private readonly Action? checkCancellation;
 
-        internal SpatialIndex(IEnumerable<T> values, Func<T, Bounds> getBounds)
+        internal SpatialIndex(IEnumerable<T> values, Func<T, Bounds> getBounds, Action? checkCancellation)
         {
+            this.checkCancellation = checkCancellation;
             entries = values.Select(value => (value, getBounds(value))).ToArray();
             root = Build(0, entries.Length);
         }
@@ -581,7 +481,11 @@ internal sealed class SurfaceCoverage
         {
             Bounds bounds = entries[start].Bounds;
             for (int i = start + 1; i < start + count; i++)
+            {
+                if ((i & 1023) == 0)
+                    checkCancellation?.Invoke();
                 bounds = bounds.Union(entries[i].Bounds);
+            }
             if (count <= 16)
                 return new(bounds, start, count, null, null);
 

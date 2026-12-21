@@ -36,8 +36,8 @@ An independent solid is a snapshot. Associate each successful output with its dr
 - Work in WCS, with stations measured in horizontal metres from the stored start. Keep selected 2D line and bulge geometry and 3D polyline grade vertices. Reject unsupported or degenerate geometry with a per-source reason.
 - A profile outline uses lateral and vertical offsets from its anchor. For a plan tangent (tx, ty), left is (-ty, tx). Mirror the lateral placement for right and preserve the vertical axis and outline winding.
 - Include source vertices and grade events. Adapt arc spacing to angular limits and chord error. Use the plan-point and elevation-query approach in `Solids_From_Polylines` as a reference. Kerb-specific spacing and final error limits remain open. Implementation thresholds are provisional until the pilot.
-- In Surface mode, check continuous source-line coverage, including holes and boundary crossings, before generation. The adapter handles visible TIN faces and grid cells. Volume surfaces are reported as unverified. Point sampling alone does not establish continuous coverage. If coverage cannot be proven for the chosen surface type or any required query fails, exclude that path. In Spatial mode there is no surface coverage check.
-- Carry enough plan geometry through preview and output for the selected side to be visible. Check small direction changes at segment joins and report geometry that needs a deferred corner treatment.
+- In Surface mode, check continuous source-line coverage, including holes and boundary crossings, before generation. The adapter handles visible TIN faces and grid cells. Volume surfaces are reported as unverified. Treat exact source endpoints on mesh edges as existing cuts and preserve distinct crossings around holes. Point sampling alone does not establish continuous coverage. If coverage cannot be proven for the chosen surface type or any required query fails, exclude that path. In Spatial mode there is no surface coverage check.
+- Carry enough plan geometry through preview and output for the selected side to be visible. Check that each ruled span advances across both section planes at the lateral edges of the profile. Reject a folded side during review and recheck it before native lofting.
 
 ### Parametric precast block
 
@@ -53,7 +53,7 @@ The upstand fields enforce W = b + Wt and link H with Hu because the reference s
 
 ## 5. Implementation and host verification
 
-The [implementation plan](IMPLEMENTATION-PLAN.md) defines file ownership, shared contracts and the agent handoffs. Keep selection and Autodesk objects within the command and transaction scope. Use value data for sampling and profile placement. Validate each source independently. Commit the output and its provenance in one transaction per source and continue after an independent source fails.
+The [implementation plan](IMPLEMENTATION-PLAN.md) defines file ownership, shared contracts and the agent handoffs. Keep selection and Autodesk objects within the command and transaction scope. Use value data for sampling and profile placement. Validate each source independently. Commit the output and its provenance in one transaction per source and continue after an independent source fails. Report preparation progress and check for cancellation as mesh elements and paths are processed. Record fixed diagnostic codes and non-coordinate run data in a local usage log.
 
 Run `KERBS` in Civil 3D 2025 on Windows with a representative DWG. Verify a flat straight run against section area times length, a graded arc against section cuts, and a 3D corridor export against its vertices. Check both sides, slope changes, a surface hole shorter than nominal spacing, surface boundaries, cancellation, a mixed-success batch, rerun detection and large drawing coordinates.
 

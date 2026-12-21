@@ -4,6 +4,40 @@ internal static class SectionGeometry
 {
     private const double MinimumEdgeLength = 1e-6;
 
+    internal static string? PathClearanceIssue(PreparedPath path, KerbProfile profile, KerbSide side)
+    {
+        double direction = side == KerbSide.Left ? 1 : -1;
+        double minimumOffset = double.PositiveInfinity;
+        double maximumOffset = double.NegativeInfinity;
+        foreach (ProfilePoint point in profile.Outline)
+        {
+            double offset = point.IntoKerb * direction;
+            minimumOffset = Math.Min(minimumOffset, offset);
+            maximumOffset = Math.Max(maximumOffset, offset);
+        }
+
+        if (maximumOffset >= path.MinimumLeftArcRadius || -minimumOffset >= path.MinimumRightArcRadius)
+            return "The profile reaches or crosses the centre of a path arc on this side.";
+
+        for (int index = 1; index < path.Stations.Count; index++)
+        {
+            var first = path.Stations[index - 1];
+            var second = path.Stations[index];
+            double dx = second.Anchor.X - first.Anchor.X;
+            double dy = second.Anchor.Y - first.Anchor.Y;
+            double turn = first.Tangent.X * second.Tangent.Y - first.Tangent.Y * second.Tangent.X;
+
+            // At both lateral edges, the ruled span must advance across both section planes.
+            double greatestSetback = Math.Max(minimumOffset * turn, maximumOffset * turn);
+            double firstAdvance = dx * first.Tangent.X + dy * first.Tangent.Y;
+            double secondAdvance = dx * second.Tangent.X + dy * second.Tangent.Y;
+            if (Math.Min(firstAdvance, secondAdvance) <= greatestSetback)
+                return $"Adjacent sections fold on this side near station {second.Distance:G6} m.";
+        }
+
+        return null;
+    }
+
     internal static void ValidateProfile(KerbProfile profile)
     {
         int count = ReadOutline(profile, out _);

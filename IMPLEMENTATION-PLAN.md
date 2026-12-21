@@ -20,6 +20,14 @@ Agents work in disjoint files and do not change shared contracts without coordin
 
 ## Verification
 
+Run the host-independent regression checks with .NET 8. They exercise TIN-edge arc endpoints in both directions, narrow coverage gaps, inside section folds, and redaction of diagnostic reasons.
+
+```sh
+dotnet run --project RegressionChecks/RegressionChecks.csproj -c Release
+```
+
 Verify the defaults, valid custom dimensions, rejected geometry and left/right section placement for each profile. On Windows, compile with the Civil 3D 2025 references and exercise 2D surface coverage, 3D corridor exports, preview flips, direction reversal, marker layer cleanup, cancellation, positive solid volume and a mixed-success batch. Confirm pilot sampling tolerances, rerun replacement and downstream BIM requirements before accepting production output.
 
 The .NET 8 release build compiled using Civil 3D 2025 managed references. Build validation used reference assemblies on Linux. Host-independent checks exercised stationing, arcs, side placement, direction reversal, TIN and grid crossings, coincident edges, narrow holes, survey coordinates and the three parametric profiles. The native Civil 3D tests above remain open.
+
+The Windows pilot also needs to verify that Esc can interrupt surface preparation, existing outputs are flagged before review, and Esc in the Bulk picker preserves prior approvals. Use the [operator guide](OPERATOR-GUIDE.md#share-pilot-feedback) to collect coordinate-free run logs.

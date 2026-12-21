@@ -9,15 +9,14 @@ namespace Kerbs;
 internal static class KerbReview
 {
     internal static IReadOnlyList<ApprovedPath>? Run(
-        Document document, IReadOnlyList<PreparedPath> paths, KerbProfile? profile)
+        Document document, IReadOnlyList<PreparedPath> paths, KerbProfile profile, KerbRunLog log)
     {
         if (paths.Count == 0)
             return Array.Empty<ApprovedPath>();
 
         Editor editor = document.Editor;
         editor.WriteMessage("\nCyan arrows show the current path direction. Orange ticks mark the selected kerb side.");
-        if (profile is not null)
-            editor.WriteMessage($"\nMagenta shows the footprint and sample sections for {profile.Name}.");
+        editor.WriteMessage($"\nMagenta shows the footprint and sample sections for {profile.Name}.");
         editor.WriteMessage("\nDirection reverses the focused path. Markers saves arrows on a drawing layer.");
         editor.WriteMessage("\nBulk fills unset sides. Approve each path you want to include.");
 
@@ -26,6 +25,7 @@ internal static class KerbReview
         KerbDirectionArrows? markers = null;
         PreparedPath? displayedPath = null;
         KerbSide? displayedSide = null;
+        string? clearanceIssue = null;
         int index = 0;
         while (true)
         {
@@ -37,9 +37,18 @@ internal static class KerbReview
                 editor.UpdateScreen();
                 displayedPath = row.Path;
                 displayedSide = row.Side;
+                clearanceIssue = row.Side is KerbSide side
+                    ? SectionGeometry.PathClearanceIssue(row.Path, profile, side)
+                    : null;
+                if (clearanceIssue is not null)
+                {
+                    editor.WriteMessage($"\nSource {row.Path.Handle}. {clearanceIssue}");
+                    log.Write("side_invalid", new { row.Path.Handle, side = row.Side.ToString(), row.Path.IsReversed,
+                        reason = KerbRunLog.ReasonCode(clearanceIssue) });
+                }
             }
 
-            string? action = Prompt(
+            var (action, _) = Prompt(
                 document, preview,
                 $"\nKerb {index + 1}/{rows.Length}, source {row.Path.Handle}, {row.Status}, " +
                 $"side {row.Side?.ToString() ?? "unset"}, direction {(row.Path.IsReversed ? "reversed" : "as drawn")}",
@@ -49,13 +58,13 @@ internal static class KerbReview
                 case null:
                     return null;
                 case "Left":
-                    row.SelectSide(KerbSide.Left);
-                    break;
                 case "Right":
-                    row.SelectSide(KerbSide.Right);
+                    row.SelectSide(action == "Left" ? KerbSide.Left : KerbSide.Right);
+                    log.Write("side_selected", new { row.Path.Handle, side = action, row.Path.IsReversed });
                     break;
                 case "Direction":
                     row.Reverse();
+                    log.Write("direction_changed", new { row.Path.Handle, row.Path.IsReversed });
                     if (markers is not null)
                     {
                         try
@@ -98,14 +107,17 @@ internal static class KerbReview
                         break;
                     }
 
-                    string? side = Prompt(
+                    var (bulkSide, drawingDeactivated) = Prompt(
                         document, preview, $"\nSet the side for {unsetRows.Length} unassigned pending path(s)",
                         ["Left", "Right"]);
-                    if (side is null)
+                    if (drawingDeactivated)
                         return null;
+                    if (bulkSide is null)
+                        break;
 
                     foreach (ReviewRow unsetRow in unsetRows)
-                        unsetRow.SelectSide(side == "Left" ? KerbSide.Left : KerbSide.Right);
+                        unsetRow.SelectSide(bulkSide == "Left" ? KerbSide.Left : KerbSide.Right);
+                    log.Write("bulk_side_selected", new { side = bulkSide, assigned = unsetRows.Length });
                     break;
                 case "Approve":
                     if (row.Side is null)
@@ -114,11 +126,19 @@ internal static class KerbReview
                         break;
                     }
 
+                    if (clearanceIssue is not null)
+                    {
+                        editor.WriteMessage($"\nChoose another side or skip this path. {clearanceIssue}");
+                        break;
+                    }
+
                     row.Status = ReviewStatus.Approved;
+                    log.Write("path_approved", new { row.Path.Handle, side = row.Side.ToString(), row.Path.IsReversed });
                     index = NextPending(rows, index);
                     break;
                 case "Skip":
                     row.Status = ReviewStatus.Skipped;
+                    log.Write("path_skipped", new { row.Path.Handle });
                     index = NextPending(rows, index);
                     break;
                 case "Previous":
@@ -143,6 +163,8 @@ internal static class KerbReview
                     editor.WriteMessage(
                         $"\nKerb review finished with {approved.Count} approved, {skipped} skipped, " +
                         $"and {rows.Length - approved.Count - skipped} pending.");
+                    log.Write("review_finished", new { approved = approved.Count, skipped,
+                        pending = rows.Length - approved.Count - skipped });
                     return approved;
             }
         }
@@ -162,7 +184,8 @@ internal static class KerbReview
         return currentIndex;
     }
 
-    private static string? Prompt(Document document, PathPreview preview, string message, string[] keywords)
+    private static (string? Action, bool DrawingDeactivated) Prompt(
+        Document document, PathPreview preview, string message, string[] keywords)
     {
         DocumentCollection documents = Application.DocumentManager;
         bool drawingDeactivated = false;
@@ -183,7 +206,7 @@ internal static class KerbReview
         try
         {
             PromptResult result = document.Editor.GetKeywords(prompt);
-            return !drawingDeactivated && result.Status == PromptStatus.OK ? result.StringResult : null;
+            return (!drawingDeactivated && result.Status == PromptStatus.OK ? result.StringResult : null, drawingDeactivated);
         }
         finally
         {

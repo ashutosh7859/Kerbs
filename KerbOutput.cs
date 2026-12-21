@@ -10,8 +10,21 @@ internal static class KerbOutput
     private const string ProvenanceKey = "KERBS_PROVENANCE";
     private const int ProvenanceVersion = 1;
 
+    internal static string? FindPriorOutput(Transaction transaction, Entity source,
+        Dictionary<ObjectId, Dictionary<ObjectId, string>> outputsByOwner, Action? checkCancellation = null)
+    {
+        if (!outputsByOwner.TryGetValue(source.OwnerId, out var outputs))
+        {
+            var owner = (BlockTableRecord)transaction.GetObject(source.OwnerId, OpenMode.ForRead);
+            outputs = ReadPriorOutputs(transaction, owner, checkCancellation);
+            outputsByOwner.Add(owner.ObjectId, outputs);
+        }
+
+        return outputs.GetValueOrDefault(source.ObjectId);
+    }
+
     internal static IReadOnlyList<OutputResult> Generate(
-        Document document, IReadOnlyList<ApprovedPath> paths, KerbProfile profile, InputMode inputMode)
+        Document document, IReadOnlyList<ApprovedPath> paths, KerbProfile profile, InputMode inputMode, KerbRunLog log)
     {
         var database = document.Database;
         var priorOutputsByOwner = new Dictionary<ObjectId, Dictionary<ObjectId, string>>();
@@ -23,17 +36,25 @@ internal static class KerbOutput
             if (cancelled)
             {
                 results.Add(new OutputResult(approved.Path.Handle, null, "Generation cancelled before this path."));
+                log.Write("output_skipped", new { sourceHandle = approved.Path.Handle, reason = "cancelled" });
                 continue;
             }
 
+            log.Write("output_started", new { sourceHandle = approved.Path.Handle, stations = approved.Path.Stations.Count });
+            OutputResult result;
             try
             {
-                results.Add(GeneratePath(database, approved, profile, inputMode, priorOutputsByOwner));
+                result = GeneratePath(database, approved, profile, inputMode, priorOutputsByOwner);
             }
             catch (System.Exception exception)
             {
-                results.Add(new OutputResult(approved.Path.Handle, null, exception.Message));
+                result = new OutputResult(approved.Path.Handle, null, exception.Message);
             }
+            results.Add(result);
+            if (result.Failure is string failure)
+                log.Write("output_skipped", new { result.SourceHandle, reason = KerbRunLog.ReasonCode(failure) });
+            else
+                log.Write("output_generated", new { result.SourceHandle, result.OutputHandle });
         }
 
         return results;
@@ -59,14 +80,7 @@ internal static class KerbOutput
             throw new InvalidOperationException("The source no longer matches the selected input mode.");
         }
 
-        var owner = (BlockTableRecord)transaction.GetObject(source.OwnerId, OpenMode.ForRead);
-        if (!priorOutputsByOwner.TryGetValue(owner.ObjectId, out var priorOutputs))
-        {
-            priorOutputs = ReadPriorOutputs(transaction, owner);
-            priorOutputsByOwner.Add(owner.ObjectId, priorOutputs);
-        }
-
-        if (priorOutputs.TryGetValue(sourceId, out string? existingHandle))
+        if (FindPriorOutput(transaction, source, priorOutputsByOwner) is string existingHandle)
         {
             return new OutputResult(sourceHandle, null, $"Existing Kerbs solid {existingHandle} was retained.");
         }
@@ -76,20 +90,21 @@ internal static class KerbOutput
         solid.RecordHistory = false;
         BuildSolid(solid, approved, profile);
 
-        owner.UpgradeOpen();
+        var owner = (BlockTableRecord)transaction.GetObject(source.OwnerId, OpenMode.ForWrite);
         owner.AppendEntity(solid);
         transaction.AddNewlyCreatedDBObject(solid, true);
         WriteProvenance(transaction, solid, sourceId, approved, profile, inputMode);
         string outputHandle = solid.Handle.ToString();
         transaction.Commit();
-        priorOutputs.Add(sourceId, outputHandle);
+        priorOutputsByOwner[owner.ObjectId].Add(sourceId, outputHandle);
 
         return new OutputResult(sourceHandle, outputHandle, null);
     }
 
     private static void BuildSolid(Solid3d solid, ApprovedPath approved, KerbProfile profile)
     {
-        CheckArcClearance(approved.Path, profile, approved.Side);
+        if (SectionGeometry.PathClearanceIssue(approved.Path, profile, approved.Side) is string issue)
+            throw new InvalidOperationException(issue);
         var stations = approved.Path.Stations;
         if (stations.Count < 2)
         {
@@ -144,19 +159,6 @@ internal static class KerbOutput
         }
     }
 
-    private static void CheckArcClearance(PreparedPath path, KerbProfile profile, KerbSide side)
-    {
-        double sideSign = side == KerbSide.Left ? 1 : -1;
-        foreach (var point in profile.Outline)
-        {
-            double leftOffset = point.IntoKerb * sideSign;
-            if (leftOffset >= path.MinimumLeftArcRadius || -leftOffset >= path.MinimumRightArcRadius)
-            {
-                throw new InvalidOperationException("The selected profile and side reach or cross the centre of a path arc.");
-            }
-        }
-    }
-
     private static void ValidateSolid(Solid3d solid, Extents3d expected)
     {
         if (solid.IsNull)
@@ -189,11 +191,15 @@ internal static class KerbOutput
         return double.IsFinite(actual) && double.IsFinite(expected) && Math.Abs(actual - expected) <= tolerance;
     }
 
-    private static Dictionary<ObjectId, string> ReadPriorOutputs(Transaction transaction, BlockTableRecord owner)
+    private static Dictionary<ObjectId, string> ReadPriorOutputs(
+        Transaction transaction, BlockTableRecord owner, Action? checkCancellation)
     {
         var outputs = new Dictionary<ObjectId, string>();
+        int scanned = 0;
         foreach (ObjectId id in owner)
         {
+            if ((scanned++ & 255) == 0)
+                checkCancellation?.Invoke();
             if (id.IsErased || id.ObjectClass.DxfName != "3DSOLID")
             {
                 continue;

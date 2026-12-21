@@ -12,7 +12,8 @@ namespace Kerbs;
 
 internal static class CivilInput
 {
-    internal static PreparedBatch? Prepare(Document document, InputMode mode, double maximumLateralOffset, KerbRunLog log)
+    internal static PreparedBatch? Prepare(
+        Document document, InputMode mode, double maximumLateralOffset, KerbRunLog log, KerbShapeLog? shapeLog)
     {
         Editor editor = document.Editor;
         var pathOptions = new PromptSelectionOptions
@@ -39,7 +40,7 @@ internal static class CivilInput
 
         try
         {
-            return PrepareSelected(document, mode, maximumLateralOffset, log, selection.Value.GetObjectIds(), surfaceId);
+            return PrepareSelected(document, mode, maximumLateralOffset, log, shapeLog, selection.Value.GetObjectIds(), surfaceId);
         }
         catch (Exception exception) when (exception is OperationCanceledException or AcadException { ErrorStatus: AcadErrorStatus.UserBreak })
         {
@@ -49,7 +50,7 @@ internal static class CivilInput
     }
 
     private static PreparedBatch PrepareSelected(Document document, InputMode mode, double maximumLateralOffset,
-        KerbRunLog log, ObjectId[] selected, ObjectId surfaceId)
+        KerbRunLog log, KerbShapeLog? shapeLog, ObjectId[] selected, ObjectId surfaceId)
     {
         using Transaction transaction = document.Database.TransactionManager.StartTransaction();
         var sources = new List<PathSource>();
@@ -76,6 +77,7 @@ internal static class CivilInput
                         segments = source.Segments.Count,
                         arcs = source.Segments.Count(segment => segment.Bulge != 0)
                     });
+                    shapeLog?.WriteSource(log, source);
                     if (KerbOutput.FindPriorOutput(transaction, (Entity)entity, outputsByOwner,
                         PreparationProgress.CheckCancellation) is string existing)
                     {
@@ -142,6 +144,7 @@ internal static class CivilInput
                         maximumLateralOffset: maximumLateralOffset);
                 paths.Add(path);
                 log.Write("path_ready", new { source.Handle, stations = path.Stations.Count });
+                shapeLog?.WritePreparedPath(log, path);
 
                 if (forward == null)
                 {

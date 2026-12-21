@@ -14,25 +14,32 @@ internal sealed class KerbProfileDialog : Form
     private readonly PreviewPanel preview = new() { Dock = DockStyle.Fill, BackColor = Color.White };
     private readonly Label error = new() { AutoSize = true, Dock = DockStyle.Fill, ForeColor = Color.DarkRed };
     private readonly Button use = new() { Text = "Use section", AutoSize = true, DialogResult = DialogResult.OK };
+    private readonly CheckBox includeLocalGeometry = new()
+    {
+        AutoSize = true,
+        Text = "Include local path geometry in usage log"
+    };
     private bool updating;
+    internal bool IncludeLocalGeometry => includeLocalGeometry.Checked;
     internal KerbProfile? Profile { get; private set; }
 
     internal KerbProfileDialog()
     {
         Text = "Kerb section";
-        ClientSize = new Size(790, 455);
-        MinimumSize = new Size(740, 425);
+        ClientSize = new Size(790, 485);
+        MinimumSize = new Size(740, 455);
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
 
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 2, RowCount = 4
+            Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 2, RowCount = 5
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 345));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(layout);
@@ -69,7 +76,9 @@ internal sealed class KerbProfileDialog : Form
         var defaults = new Button { Text = "Reset defaults", AutoSize = true };
         defaults.Click += (_, _) => LoadDimensions();
         buttons.Controls.AddRange([use, cancel, defaults]);
-        layout.Controls.Add(buttons, 0, 3);
+        layout.Controls.Add(includeLocalGeometry, 0, 3);
+        layout.SetColumnSpan(includeLocalGeometry, 2);
+        layout.Controls.Add(buttons, 0, 4);
         layout.SetColumnSpan(buttons, 2);
         AcceptButton = use;
         CancelButton = cancel;

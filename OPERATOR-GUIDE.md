@@ -41,4 +41,8 @@ Generation reports each new solid by handle and identifies paths it skipped. A f
 
 Each run writes a local JSON Lines (`.jsonl`) usage log to `%LOCALAPPDATA%\Kerbs\Logs`. The command prints the full log location. The file updates as the run progresses. To report a test run, share that file and describe what you expected to happen.
 
-The log includes timestamps and elapsed times, mode, profile settings, drawing handles, segment and station counts, review choices, and fixed result codes. It contains no project coordinates, drawing names, drawing paths, DWG geometry, or raw error text. Kerbs does not upload the file.
+By default the log records timestamps and elapsed times, mode, profile settings, drawing handles, segment and station counts, review choices, and fixed result codes. Kerbs saves it locally. Share the JSONL file when you want feedback.
+
+For a shape-related issue, enable **Include local path geometry in usage log** in the section editor. This option starts off for each run. It adds supported source vertices and arc bulges, plus prepared stations and tangents, to the same JSONL file. In Surface mode, source vertices have no elevation and prepared stations use a common relative elevation datum. In Spatial mode, both use a common relative elevation datum.
+
+Kerbs shifts and randomly rotates the whole selection together. The local geometry preserves dimensions, grades, arc direction, and spacing between the paths. The file omits the original coordinates, rotation, datum, drawing name and path, surface mesh, and raw error text. A distinctive shape can still be matched against other geometry if someone already knows the site. Review the shape records before sharing them.

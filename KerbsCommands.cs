@@ -68,8 +68,14 @@ public sealed class KerbsCommands
         }
 
         log.Write("profile_selected", new { type = profile.Name, dimensionsMm = profile.DimensionsMillimetres });
+        var shapeLog = profileDialog.IncludeLocalGeometry && log.Available
+            ? new KerbShapeLog(mode.Value)
+            : null;
+        if (shapeLog is not null)
+            log.Write("local_geometry_enabled", new { units = "metres", frame = "rotated_local" });
+
         double maximumLateralOffset = profile.Outline.Max(point => Math.Abs(point.IntoKerb));
-        var batch = CivilInput.Prepare(document, mode.Value, maximumLateralOffset, log);
+        var batch = CivilInput.Prepare(document, mode.Value, maximumLateralOffset, log, shapeLog);
         if (batch is null)
         {
             log.Write("cancelled", new { phase = "preparation" });

@@ -11,6 +11,7 @@
     <Compile Include="../KerbContracts.cs" />
     <Compile Include="../KerbProfiles.cs" />
     <Compile Include="../KerbRunLog.cs" />
+    <Compile Include="../KerbShapeLog.cs" />
     <Compile Include="../PathGeometry.cs" />
     <Compile Include="../SectionGeometry.cs" />
     <Compile Include="../SurfaceCoverage.cs" />

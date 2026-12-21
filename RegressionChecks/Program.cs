@@ -54,7 +54,8 @@ Check(KerbRunLog.ReasonCode("Surface elevation lookup failed at X=700001, Y=6000
     "Only the diagnostic code may be emitted for an elevation failure.");
 Check(KerbRunLog.ReasonCode(@"Unrecognized Autodesk error in C:\Confidential\Site.dwg.") == "rejected",
     "Unrecognized diagnostics must not pass through their raw message.");
-Console.WriteLine("TIN boundary, narrow hole, adjacent section, and log reason checks passed.");
+ShapeLogChecks.Run();
+Console.WriteLine("TIN boundary, narrow hole, adjacent section, log reason, and local shape checks passed.");
 
 static void CheckCoveredArc(SurfaceCoverage surface, PathSegment segment)
 {

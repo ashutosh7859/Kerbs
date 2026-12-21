@@ -11,19 +11,20 @@ internal sealed class KerbRunLog : IDisposable
 
     internal string? FilePath { get; }
     internal bool Unavailable { get; private set; }
+    internal bool Available => writer is not null;
 
-    internal KerbRunLog()
+    internal KerbRunLog(string? logDirectory = null)
     {
         try
         {
             string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (string.IsNullOrEmpty(localData))
+            if (logDirectory is null && string.IsNullOrEmpty(localData))
             {
                 Unavailable = true;
                 return;
             }
 
-            string folder = Path.Combine(localData, "Kerbs", "Logs");
+            string folder = logDirectory ?? Path.Combine(localData, "Kerbs", "Logs");
             Directory.CreateDirectory(folder);
             string path = Path.Combine(folder, $"Kerbs-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.jsonl");
             writer = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
@@ -38,8 +39,8 @@ internal sealed class KerbRunLog : IDisposable
         }
     }
 
-    // Call sites supply allowlisted values. Keep coordinates, paths, names from the drawing,
-    // and unfiltered Autodesk messages out of the diagnostic payload.
+    // Keep drawing coordinates, paths, names, and raw Autodesk messages out of all payloads.
+    // Only the opt-in shape writer emits geometry, after converting it to a local frame.
     internal void Write(string stage, object data)
     {
         if (writer is null)

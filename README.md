@@ -1,5 +1,13 @@
 # Kerbs
 
+**Design review in progress.** Start with the [technical design](./TECHNICAL-DESIGN.md), especially sections 6 and 7. The plug-in is still a starter scaffold.
+
+## Standalone checkout
+
+Documentation edits need no Civil 3D installation. For builds outside Codespaces, supply the matching Autodesk reference assemblies separately and pass `-p:C3DAssembliesPath="C:/path/to/assemblies"` to the build command below. The repository does not include Autodesk binaries.
+
+## Build and load
+
 AutoCAD Civil 3D .NET plug-in targeting `net8.0-windows`.
 
 The project references the Civil 3D assemblies from

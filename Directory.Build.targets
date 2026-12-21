@@ -1,0 +1,9 @@
+<Project>
+  <Target Name="ValidateCivil3DAssemblies" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(C3DAssembliesPath)/acmgd.dll')" Text="Civil 3D assemblies were not found at '$(C3DAssembliesPath)'. Set C3DAssembliesPath to the local assembly folder." />
+    <Error Condition="!Exists('$(C3DAssembliesPath)/acdbmgd.dll')" Text="Civil 3D assemblies were not found at '$(C3DAssembliesPath)'. Set C3DAssembliesPath to the local assembly folder." />
+    <Error Condition="!Exists('$(C3DAssembliesPath)/accoremgd.dll')" Text="Civil 3D assemblies were not found at '$(C3DAssembliesPath)'. Set C3DAssembliesPath to the local assembly folder." />
+    <Error Condition="!Exists('$(C3DAssembliesPath)/AecBaseMgd.dll')" Text="Civil 3D assemblies were not found at '$(C3DAssembliesPath)'. Set C3DAssembliesPath to the local assembly folder." />
+    <Error Condition="!Exists('$(C3DAssembliesPath)/AeccDbMgd.dll')" Text="Civil 3D assemblies were not found at '$(C3DAssembliesPath)'. Set C3DAssembliesPath to the local assembly folder." />
+  </Target>
+</Project>

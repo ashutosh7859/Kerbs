@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage
+  SchemaVersion="1.0"
+  AppVersion="1.0.0"
+  ProductCode="{B8B548D3-6EF1-4EF5-9F8D-7C5C2D7E6A01}"
+  Name="Kerbs"
+  Description="Kerbs Civil 3D plugin.">
+  <CompanyDetails Name="Kerbs" />
+  <Components>
+    <RuntimeRequirements
+      OS="Win64"
+      Platform="AutoCAD*"
+      SeriesMin="R25.0"
+      SeriesMax="R25.0" />
+    <ComponentEntry
+      AppName="Kerbs"
+      ModuleName="./Contents/Windows/Kerbs.dll"
+      LoadOnAutoCADStartup="True" />
+  </Components>
+</ApplicationPackage>

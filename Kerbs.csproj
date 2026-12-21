@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Platforms>x64</Platforms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <OutputType>Library</OutputType>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="acmgd">
+      <HintPath>$(C3DAssembliesPath)/acmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="acdbmgd">
+      <HintPath>$(C3DAssembliesPath)/acdbmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="accoremgd">
+      <HintPath>$(C3DAssembliesPath)/accoremgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="AecBaseMgd">
+      <HintPath>$(C3DAssembliesPath)/AecBaseMgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="AeccDbMgd">
+      <HintPath>$(C3DAssembliesPath)/AeccDbMgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="PackageCivil3DAddinBundle" AfterTargets="Build">
+    <PropertyGroup>
+      <Civil3DBundleDir>$(TargetDir)Kerbs.bundle</Civil3DBundleDir>
+    </PropertyGroup>
+    <MakeDir Directories="$(Civil3DBundleDir)\Contents\Windows" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(Civil3DBundleDir)\Contents\Windows\Kerbs.dll" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\PackageContents.xml" DestinationFiles="$(Civil3DBundleDir)\PackageContents.xml" />
+  </Target>
+</Project>

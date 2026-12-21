@@ -232,14 +232,22 @@ internal static class KerbOutput
         solid.CreateExtensionDictionary();
         var dictionary = (DBDictionary)transaction.GetObject(solid.ExtensionDictionary, OpenMode.ForWrite);
         // DWG reference translation can remap the source ID on cloning. The text preserves its original handle.
-        using var data = new ResultBuffer(
+        var fields = new List<TypedValue>
+        {
             new TypedValue((int)DxfCode.Int32, ProvenanceVersion),
             new TypedValue((int)DxfCode.SoftPointerId, sourceId),
             new TypedValue((int)DxfCode.Text, approved.Path.Handle),
             new TypedValue((int)DxfCode.Text, profile.Name),
             new TypedValue((int)DxfCode.Text, approved.Side.ToString()),
             new TypedValue((int)DxfCode.Text, inputMode.ToString()),
-            new TypedValue((int)DxfCode.Int16, (short)(approved.Path.IsReversed ? 1 : 0)));
+            new TypedValue((int)DxfCode.Int16, (short)(approved.Path.IsReversed ? 1 : 0))
+        };
+        foreach (var dimension in profile.DimensionsMillimetres)
+        {
+            fields.Add(new TypedValue((int)DxfCode.Text, dimension.Key));
+            fields.Add(new TypedValue((int)DxfCode.Real, dimension.Value));
+        }
+        using var data = new ResultBuffer(fields.ToArray());
         using var record = new Xrecord { XlateReferences = true, Data = data };
         dictionary.SetAt(ProvenanceKey, record);
         transaction.AddNewlyCreatedDBObject(record, true);

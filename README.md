@@ -6,7 +6,9 @@ Kerbs is a Civil 3D 2025 plug-in for creating independent native 3D solids for B
 
 Enter `KERBS` in a metre-based drawing. Choose **Surface** for 2D polylines with elevations from a selected surface, or **Spatial** for 3D polylines with XYZ from the linework. A 3D polyline exported from a corridor can be selected in Spatial mode. Review the direction and side in the drawing before finishing the batch. Use **Direction** to reverse the focused path for this run. Use **Markers** to place arrows along the eligible paths on a dedicated non-plotting `KERBS-DIRECTION` layer. The command prints the layer name so you can select and erase the arrows together. Surface types whose coverage cannot be verified are reported as unsupported. The command reports each excluded source and continues with eligible sources.
 
-The project profile catalogue in `KerbProfiles.cs` is empty pending the section definitions. Input validation and side preview are available in that state. Solid generation becomes available when profiles are supplied. Previously generated outputs are flagged on reruns so they can be reviewed before regenerating.
+Choose **Upstand**, **Flush**, or **Rolled** in the section editor. Adjust the block dimensions in millimetres and check the live section preview before selecting **Use section**. **Reset defaults** restores the starter values for the current type. The sketches specify geometry without numeric dimensions, so verify the starter values against the project details before using them.
+
+The output is one native solid for the precast kerb block per approved path. Previously generated outputs are flagged on reruns so they can be reviewed before regenerating.
 
 ## Build and load
 

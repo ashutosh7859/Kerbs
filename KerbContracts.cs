@@ -15,7 +15,11 @@ internal sealed record PreparedPath(string Handle, IReadOnlyList<SectionStation>
     internal double MinimumLeftArcRadius { get; init; } = double.PositiveInfinity;
     internal double MinimumRightArcRadius { get; init; } = double.PositiveInfinity;
 }
-internal sealed record KerbProfile(string Name, IReadOnlyList<ProfilePoint> Outline);
+internal sealed record KerbProfile(string Name, IReadOnlyList<ProfilePoint> Outline)
+{
+    internal IReadOnlyDictionary<string, double> DimensionsMillimetres { get; init; } =
+        new Dictionary<string, double>();
+}
 internal sealed record KerbSection(IReadOnlyList<Point3> Points);
 internal sealed record RejectedPath(string Handle, string Reason);
 internal sealed record PreparedBatch(IReadOnlyList<PreparedPath> Paths, IReadOnlyList<RejectedPath> Rejected);

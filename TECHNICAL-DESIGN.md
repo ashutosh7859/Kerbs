@@ -2,7 +2,7 @@
 
 ## 1. Agreed workflow
 
-Kerbs targets Civil 3D 2025 and uses a metre-based drawing without a unit prompt. The operator chooses a predefined profile for the run and selects the input polylines. The initial profile definitions will be supplied separately.
+Kerbs targets Civil 3D 2025 and uses a metre-based drawing without a unit prompt. The operator selects an Upstand, Flush, or Rolled profile, sets its dimensions, and selects the input polylines.
 
 - **Surface mode** takes plan coordinates from the selected 2D polylines and elevations at those coordinates from a user-selected Civil 3D surface. Exclude and report the entire source if coverage cannot be established anywhere along it or a required elevation fails. Continue with the other sources.
 - **Spatial mode** takes XYZ directly from the selected 3D polylines, including lines exported from a corridor. Preserve exported vertices and interpolate along their segments as needed. Fidelity depends on the export capturing the relevant bends and grades.
@@ -29,7 +29,7 @@ Reuse at the algorithm or adapter level first. The terrain helper is nested in t
 
 Use corresponding upright sections and trial a ruled loft through them. Translate the sections to a local origin for construction and verify the resulting native solid after moving it into the drawing. Validate positive finite volume and section shape on the Windows host. A native loft is a provisional implementation choice pending those trials.
 
-An independent solid is a snapshot. Associate each successful output with its drawing source and record profile, side, direction and input mode. Flag an existing output on rerun to prevent duplicates. Replacement behavior and downstream BIM properties are open.
+An independent solid is a snapshot. Associate each successful output with its drawing source and record profile, dimensions in millimetres, side, direction and input mode. Flag an existing output on rerun to prevent duplicates. Replacement behavior and downstream BIM properties are open.
 
 ## 4. Geometry and coverage
 
@@ -38,6 +38,18 @@ An independent solid is a snapshot. Associate each successful output with its dr
 - Include source vertices and grade events. Adapt arc spacing to angular limits and chord error. Use the plan-point and elevation-query approach in `Solids_From_Polylines` as a reference. Kerb-specific spacing and final error limits remain open. Implementation thresholds are provisional until the pilot.
 - In Surface mode, check continuous source-line coverage, including holes and boundary crossings, before generation. The adapter handles visible TIN faces and grid cells. Volume surfaces are reported as unverified. Point sampling alone does not establish continuous coverage. If coverage cannot be proven for the chosen surface type or any required query fails, exclude that path. In Spatial mode there is no surface coverage check.
 - Carry enough plan geometry through preview and output for the selected side to be visible. Check small direction changes at segment joins and report geometry that needs a deferred corner treatment.
+
+### Parametric precast block
+
+The supplied TR-514 sketches use the nominal road edge as the section origin. The editor shows the block outline and datum with dimensions in millimetres. The sketch dimensions for haunch, bedding and foundation are outside the model scope. Widths are nominal before rounding and depth is measured below the road edge.
+
+| Type | Editable block dimensions | Starter values in mm |
+|---|---|---|
+| Upstand | Block width W, batter setback b, top width Wt, upstand Hu/H, depth D, front radius R1, rear radius R2 | W 150, b 25, Wt 125, Hu/H 150, D 150, R1 10, R2 10 |
+| Flush | Width W, depth D, road-side radius R1, rear radius R2. Hu is fixed at zero. | W 150, D 150, R1 8, R2 8 |
+| Rolled | Width W, rise Hu, depth D, lower radius R1, upper radius R2 | W 300, Hu 75, D 150, R1 200, R2 200 |
+
+The upstand fields enforce W = b + Wt and link H with Hu because the reference sketch shows both between the road edge and the top of the block. Upstand and flush allow zero-radius corners, and their fillets must fit the adjacent faces. The rolled profile uses two oppositely curved tangent arcs and splits any spare width into level ends. The section rounds are sampled to 0.05 mm chord error before lofting. The numeric defaults are provisional since the sketches provide no values.
 
 ## 5. Implementation and host verification
 
@@ -50,7 +62,7 @@ Run `KERBS` in Civil 3D 2025 on Windows with a representative DWG. Verify a flat
 | ID | Decision or open item |
 |---|---|
 | A1 | User-selected 2D polylines with Z sampled at the path XY, or user-selected 3D polylines supplying XYZ. |
-| A2 | One predefined profile selected per run. Project section definitions and dimensions are pending separately. |
+| A2 | One editable Upstand, Flush, or Rolled precast block per run. Confirm the provisional defaults against project details. |
 | A3 | Upright world-Z sections. Continuous path coverage in Surface mode. Superelevation tilt deferred. |
 | A4 | Independent native 3D solids for BIM visualization. |
 | B1 | Civil 3D 2025 with matching assemblies, metre-based drawing, user-selected surface in 2D mode, per-source exclusion on insufficient coverage or elevation failure. |

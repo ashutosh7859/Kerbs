@@ -2,6 +2,8 @@ using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.EditorInput;
 using Autodesk.AutoCAD.Runtime;
 
+[assembly: System.Runtime.Versioning.SupportedOSPlatform("windows6.1")]
+
 namespace Kerbs;
 
 public sealed class KerbsCommands
@@ -29,28 +31,14 @@ public sealed class KerbsCommands
             return;
         }
 
-        var profiles = KerbProfiles.Available;
-        var profile = PromptProfile(editor, profiles);
-        if (profiles.Count > 0 && profile is null)
+        using var profileDialog = new KerbProfileDialog();
+        if (Application.ShowModalDialog(profileDialog) != System.Windows.Forms.DialogResult.OK ||
+            profileDialog.Profile is not { } profile)
         {
             return;
         }
 
-        double maximumLateralOffset = 0;
-        if (profile is not null)
-        {
-            try
-            {
-                SectionGeometry.ValidateProfile(profile);
-                maximumLateralOffset = profile.Outline.Max(point => Math.Abs(point.IntoKerb));
-            }
-            catch (System.Exception exception) when (exception is ArgumentException or InvalidOperationException)
-            {
-                editor.WriteMessage($"\nThe selected profile is invalid. {exception.Message}");
-                return;
-            }
-        }
-
+        double maximumLateralOffset = profile.Outline.Max(point => Math.Abs(point.IntoKerb));
         var batch = CivilInput.Prepare(document, mode.Value, maximumLateralOffset);
         if (batch is null)
         {
@@ -68,13 +56,8 @@ public sealed class KerbsCommands
             return;
         }
 
-        if (profile is null)
-        {
-            editor.WriteMessage("\nThe profile catalogue is empty. Use this run to review path direction and side.");
-        }
-
         var approved = KerbReview.Run(document, batch.Paths, profile);
-        if (approved is null || approved.Count == 0 || profile is null)
+        if (approved is null || approved.Count == 0)
         {
             return;
         }
@@ -114,32 +97,5 @@ public sealed class KerbsCommands
             PromptStatus.OK => result.StringResult == "Spatial" ? InputMode.Polyline3D : InputMode.Surface2D,
             _ => null
         };
-    }
-
-    private static KerbProfile? PromptProfile(Editor editor, IReadOnlyList<KerbProfile> profiles)
-    {
-        if (profiles.Count == 0)
-        {
-            return null;
-        }
-
-        var options = new PromptKeywordOptions("\nChoose a kerb profile")
-        {
-            AppendKeywordsToMessage = true
-        };
-        for (int index = 0; index < profiles.Count; index++)
-        {
-            string keyword = $"P{index + 1}";
-            options.Keywords.Add(keyword);
-            editor.WriteMessage($"\n{keyword}  {profiles[index].Name}");
-        }
-
-        var result = editor.GetKeywords(options);
-        return result.Status == PromptStatus.OK &&
-               result.StringResult.Length > 1 &&
-               int.TryParse(result.StringResult.AsSpan(1), out int choice) &&
-               choice >= 1 && choice <= profiles.Count
-            ? profiles[choice - 1]
-            : null;
     }
 }

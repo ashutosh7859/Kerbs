@@ -7,7 +7,12 @@ namespace Kerbs;
 
 internal sealed class KerbProfileDialog : Form
 {
-    private static readonly KerbType[] Types = [KerbType.Upstand, KerbType.Flush, KerbType.Rolled];
+    private readonly Label summary = new()
+    {
+        AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(14, 3, 3, 3)
+    };
+    private readonly Button smallF = new() { Text = "Load F 150 × 300", AutoSize = true };
+    private readonly Label note = new() { AutoSize = true, Dock = DockStyle.Fill, ForeColor = Color.DarkSlateGray };
     private readonly ComboBox typeChoice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
     private readonly TableLayoutPanel fields = new() { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
     private readonly Dictionary<string, TextBox> entries = new(StringComparer.Ordinal);
@@ -26,19 +31,20 @@ internal sealed class KerbProfileDialog : Form
     internal KerbProfileDialog()
     {
         Text = "Kerb section";
-        ClientSize = new Size(790, 485);
+        ClientSize = new Size(810, 535);
         MinimumSize = new Size(740, 455);
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
 
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 2, RowCount = 5
+            Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 2, RowCount = 6
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 345));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -50,13 +56,7 @@ internal sealed class KerbProfileDialog : Form
         selector.Controls.Add(new Label { Text = "Kerb type", Anchor = AnchorStyles.Left, AutoSize = true }, 0, 0);
         selector.Controls.Add(typeChoice, 1, 0);
         layout.Controls.Add(selector, 0, 0);
-        layout.Controls.Add(new Label
-        {
-            Text = "Precast block at the road edge",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(14, 3, 3, 3)
-        }, 1, 0);
+        layout.Controls.Add(summary, 1, 0);
 
         var inputScroll = new Panel { AutoScroll = true, Dock = DockStyle.Fill, Margin = new Padding(0, 12, 8, 4) };
         inputScroll.Controls.Add(fields);
@@ -65,7 +65,9 @@ internal sealed class KerbProfileDialog : Form
         layout.Controls.Add(inputScroll, 0, 1);
         preview.Margin = new Padding(14, 12, 0, 4);
         layout.Controls.Add(preview, 1, 1);
-        layout.Controls.Add(error, 0, 2);
+        layout.Controls.Add(note, 0, 2);
+        layout.SetColumnSpan(note, 2);
+        layout.Controls.Add(error, 0, 3);
         layout.SetColumnSpan(error, 2);
 
         var buttons = new FlowLayoutPanel
@@ -75,24 +77,40 @@ internal sealed class KerbProfileDialog : Form
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
         var defaults = new Button { Text = "Reset defaults", AutoSize = true };
         defaults.Click += (_, _) => LoadDimensions();
-        buttons.Controls.AddRange([use, cancel, defaults]);
-        layout.Controls.Add(includeLocalGeometry, 0, 3);
+        smallF.Click += (_, _) => LoadDimensions(useSmallF: true);
+        buttons.Controls.AddRange([use, cancel, defaults, smallF]);
+        layout.Controls.Add(includeLocalGeometry, 0, 4);
         layout.SetColumnSpan(includeLocalGeometry, 2);
-        layout.Controls.Add(buttons, 0, 4);
+        layout.Controls.Add(buttons, 0, 5);
         layout.SetColumnSpan(buttons, 2);
         AcceptButton = use;
         CancelButton = cancel;
 
-        typeChoice.DataSource = Types;
+        typeChoice.FormattingEnabled = true;
+        typeChoice.Format += (_, e) =>
+        {
+            if (e.ListItem is KerbType type)
+                e.Value = KerbProfiles.Name(type);
+        };
+        typeChoice.DataSource = Enum.GetValues<KerbType>();
         typeChoice.SelectedIndexChanged += (_, _) => LoadDimensions();
         LoadDimensions();
     }
 
     private KerbType SelectedType => (KerbType)typeChoice.SelectedItem!;
 
-    private void LoadDimensions()
+    private void LoadDimensions(bool useSmallF = false)
     {
         updating = true;
+        smallF.Visible = SelectedType == KerbType.FlushF;
+        note.Text = SelectedType switch
+        {
+            KerbType.UpstandB => "Type B measures the top to the front radius tangent. The rear corner is square by default.",
+            KerbType.FlushD => "Type D shows a 150 mm rise despite the flush title. Confirm the assumed 30 mm setback and R20.",
+            KerbType.FlushF => "Reset defaults loads 200 × 400 mm. Load F 150 × 300 selects the smaller detail.",
+            KerbType.RolledJ1 => "The level approach is at the road edge. The upper curve meets the rear edge.",
+            _ => ""
+        };
         fields.SuspendLayout();
         while (fields.Controls.Count > 0)
             fields.Controls[0].Dispose();
@@ -101,7 +119,7 @@ internal sealed class KerbProfileDialog : Form
         entries.Clear();
         AddRow(new Label { Text = "Dimension (mm)", AutoSize = true, Margin = new Padding(3, 2, 3, 7) });
 
-        foreach (var dimension in KerbProfiles.Dimensions(SelectedType))
+        foreach (var dimension in KerbProfiles.Dimensions(SelectedType, useSmallF))
         {
             var box = new TextBox
             {
@@ -143,16 +161,10 @@ internal sealed class KerbProfileDialog : Form
         updating = true;
         try
         {
-            if (SelectedType == KerbType.Upstand && TryRead(key, out double value))
+            if (SelectedType is (KerbType.UpstandB or KerbType.FlushD) && TryRead(key, out double value))
             {
                 switch (key)
                 {
-                    case "H":
-                        SetValue("Hu", value);
-                        break;
-                    case "Hu":
-                        SetValue("H", value);
-                        break;
                     case "Wt" when TryRead("b", out double batter):
                         SetValue("W", value + batter);
                         break;
@@ -191,11 +203,13 @@ internal sealed class KerbProfileDialog : Form
                 values.Add(key, value);
             }
             Profile = KerbProfiles.Build(SelectedType, values);
+            summary.Text = $"Precast block   {values["W"]:0.##} × {values["Hu"] + values["D"]:0.##} mm (width × height)";
             error.Text = "";
         }
         catch (ArgumentException exception)
         {
             Profile = null;
+            summary.Text = "Precast block at the road edge";
             error.Text = exception.Message;
         }
 

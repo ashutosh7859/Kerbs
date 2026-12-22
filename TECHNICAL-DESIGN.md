@@ -2,7 +2,7 @@
 
 ## 1. Agreed workflow
 
-Kerbs targets Civil 3D 2025 and uses a metre-based drawing without a unit prompt. The operator selects an Upstand, Flush, or Rolled profile, sets its dimensions, and selects the input polylines.
+Kerbs targets Civil 3D 2025 and uses a metre-based drawing without a unit prompt. The operator selects a B, D, F or J1 profile, sets its dimensions, and selects the input polylines.
 
 - **Surface mode** takes plan coordinates from the selected 2D polylines and elevations at those coordinates from a user-selected Civil 3D surface. Exclude and report the entire source if coverage cannot be established anywhere along it or a required elevation fails. Continue with the other sources.
 - **Spatial mode** takes XYZ directly from the selected 3D polylines, including lines exported from a corridor. Preserve exported vertices and interpolate along their segments as needed. Fidelity depends on the export capturing the relevant bends and grades.
@@ -41,15 +41,12 @@ An independent solid is a snapshot. Associate each successful output with its dr
 
 ### Parametric precast block
 
-The supplied TR-514 sketches use the nominal road edge as the section origin. The editor shows the block outline and datum with dimensions in millimetres. The sketch dimensions for haunch, bedding and foundation are outside the model scope. Widths are nominal before rounding and depth is measured below the road edge.
+Use the nominal road edge as the origin. The [operator guide](OPERATOR-GUIDE.md#project-sections) lists the four project details, the two size pairs for F, and the assumptions pending review. All dimensions enter the editor in millimetres and convert to metres for section placement. The precast outline excludes bedding, haunching, foundation and adjoining pavement.
 
-| Type | Editable block dimensions | Starter values in mm |
-|---|---|---|
-| Upstand | Block width W, batter setback b, top width Wt, upstand Hu/H, depth D, front radius R1, rear radius R2 | W 150, b 25, Wt 125, Hu/H 150, D 150, R1 10, R2 10 |
-| Flush | Width W, depth D, road-side radius R1, rear radius R2. Hu is fixed at zero. | W 150, D 150, R1 8, R2 8 |
-| Rolled | Width W, rise Hu, depth D, lower radius R1, upper radius R2 | W 300, Hu 75, D 150, R1 200, R2 200 |
-
-The upstand fields enforce W = b + Wt and link H with Hu because the reference sketch shows both between the road edge and the top of the block. Upstand and flush allow zero-radius corners, and their fillets must fit the adjacent faces. The rolled profile uses two oppositely curved tangent arcs and splits any spare width into level ends. The section rounds are sampled to 0.05 mm chord error before lofting. The numeric defaults are provisional since the sketches provide no values.
+- **B and D** enforce W = b + Wt. For B, the top tangent is at (b, Hu) and the circle centre is (b, Hu − R1). Solve for the tangent from the road edge to the circle before rounding the projected corner. The editor requires R1 ≤ b and R1 < Hu. For D the projected corner is (b, Hu). Its front setback and radius are estimates. In both profiles the back is square by default.
+- **F** fixes Hu at zero. The alternate size loads paired width and depth values. B, D and F allow zero corner radii and reject fillets that exceed the available edge lengths.
+- **J1** joins two tangent arcs at a common slope, with horizontal tangents at road level and the rear edge. For S = R1 + R2, the horizontal run is √(Hu × (2S − Hu)). The road-side flat takes the remaining width. Reject a rise above S or a run wider than W.
+- Sample curved faces to 0.05 mm chord error before lofting. Section preview, review and output use the same point sequence.
 
 ## 5. Implementation and host verification
 
@@ -62,7 +59,7 @@ Run `KERBS` in Civil 3D 2025 on Windows with a representative DWG. Verify a flat
 | ID | Decision or open item |
 |---|---|
 | A1 | User-selected 2D polylines with Z sampled at the path XY, or user-selected 3D polylines supplying XYZ. |
-| A2 | One editable Upstand, Flush, or Rolled precast block per run. Confirm the provisional defaults against project details. |
+| A2 | One editable B, D, F or J1 block per run. Confirm the section interpretations in the operator guide. |
 | A3 | Upright world-Z sections. Continuous path coverage in Surface mode. Superelevation tilt deferred. |
 | A4 | Independent native 3D solids for BIM visualization. |
 | B1 | Civil 3D 2025 with matching assemblies, metre-based drawing, user-selected surface in 2D mode, per-source exclusion on insufficient coverage or elevation failure. |

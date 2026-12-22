@@ -1,6 +1,6 @@
 namespace Kerbs;
 
-internal enum KerbType { Upstand, Flush, Rolled }
+internal enum KerbType { UpstandB, FlushD, FlushF, RolledJ1 }
 
 internal sealed record KerbDimension(string Key, string Label, double Default, bool Editable = true);
 
@@ -11,26 +11,37 @@ internal static class KerbProfiles
     private const double Coincidence = 1e-7;
     private const int MaximumArcSteps = 512;
 
-    internal static IReadOnlyList<KerbDimension> Dimensions(KerbType type) => type switch
+    internal static string Name(KerbType type) => type switch
     {
-        KerbType.Upstand =>
+        KerbType.UpstandB => "Type B - Upstand",
+        KerbType.FlushD => "Type D - Flush",
+        KerbType.FlushF => "Type F - Flush",
+        KerbType.RolledJ1 => "Type J1 - Rolled",
+        _ => throw new ArgumentOutOfRangeException(nameof(type))
+    };
+
+    internal static IReadOnlyList<KerbDimension> Dimensions(KerbType type, bool smallF = false) => type switch
+    {
+        KerbType.UpstandB or KerbType.FlushD =>
         [
-            new("W", "Block width", 150), new("b", "Front batter setback", 25),
-            new("Wt", "Top width before rounding", 125), new("Hu", "Upstand above road", 150),
-            new("H", "Height above road (linked to Hu)", 150), new("D", "Depth below road", 150),
-            new("R1", "Front top radius", 10), new("R2", "Rear top radius", 10)
+            new("W", "Block width", 150),
+            new("b", type == KerbType.UpstandB ? "Setback to top tangent" : "Front batter setback", 30),
+            new("Wt", type == KerbType.UpstandB ? "Top width to tangent" : "Top width before rounding", 120),
+            new("Hu", "Upstand above road", type == KerbType.UpstandB ? 100 : 150),
+            new("D", "Depth below road", 200),
+            new("R1", "Front top radius", 20), new("R2", "Rear top radius", 0)
         ],
-        KerbType.Flush =>
+        KerbType.FlushF =>
         [
-            new("W", "Block width", 150), new("Hu", "Upstand (flush)", 0, Editable: false),
-            new("D", "Depth below road", 150),
-            new("R1", "Road-side top radius", 8), new("R2", "Rear top radius", 8)
+            new("W", "Block width", smallF ? 150 : 200), new("Hu", "Upstand (flush)", 0, Editable: false),
+            new("D", "Depth below road", smallF ? 300 : 400),
+            new("R1", "Road-side top radius", 0), new("R2", "Rear top radius", 0)
         ],
-        KerbType.Rolled =>
+        KerbType.RolledJ1 =>
         [
-            new("W", "Block width", 300), new("Hu", "Rise above road", 75),
-            new("D", "Depth below road", 150),
-            new("R1", "Lower roll radius", 200), new("R2", "Upper roll radius", 200)
+            new("W", "Block width", 400), new("Hu", "Rise above road", 50),
+            new("D", "Depth below road", 100),
+            new("R1", "Lower roll radius", 620), new("R2", "Upper roll radius", 570)
         ],
         _ => throw new ArgumentOutOfRangeException(nameof(type))
     };
@@ -56,27 +67,38 @@ internal static class KerbProfiles
         List<ProfilePoint> points;
         switch (type)
         {
-            case KerbType.Upstand:
+            case KerbType.UpstandB:
+            case KerbType.FlushD:
                 double batter = values["b"];
                 double topWidth = Positive("Wt");
                 Positive("Hu");
-                if (Math.Abs(rise - values["H"]) > Coincidence ||
-                    Math.Abs((width - batter) - topWidth) > Coincidence)
+                if (Math.Abs((width - batter) - topWidth) > Coincidence)
                 {
-                    throw new ArgumentException("H and Hu must agree. W must equal b + Wt.");
+                    throw new ArgumentException("W must equal b + Wt.");
+                }
+                if (type == KerbType.UpstandB && frontRadius > 0)
+                {
+                    // B dimensions the top tangent, but RoundCorners takes a sharp vertex.
+                    // The line from the road edge touches the circle centred at (b, Hu - R1).
+                    double centreY = rise - frontRadius;
+                    if (frontRadius > batter || centreY <= 0)
+                        throw new ArgumentException("For Type B, R1 must be at most b and smaller than Hu.");
+                    double angle = Math.Atan2(centreY, batter) +
+                        Math.Asin(frontRadius / double.Hypot(batter, centreY));
+                    batter = Math.Max(0, batter - frontRadius * Math.Tan(angle / 2));
                 }
                 points = RoundCorners(
                     [new(0, -depth), new(width, -depth), new(width, rise), new(batter, rise), new(0, 0)],
                     [0, 0, rearRadius, frontRadius, 0]);
                 break;
-            case KerbType.Flush:
+            case KerbType.FlushF:
                 if (rise != 0)
                     throw new ArgumentException("A flush kerb has zero upstand.");
                 points = RoundCorners(
                     [new(0, -depth), new(width, -depth), new(width, 0), new(0, 0)],
                     [0, 0, rearRadius, frontRadius]);
                 break;
-            case KerbType.Rolled:
+            case KerbType.RolledJ1:
                 points = RolledOutline(width, depth, Positive("Hu"), Positive("R1"), Positive("R2"));
                 break;
             default:
@@ -84,7 +106,7 @@ internal static class KerbProfiles
         }
 
         var outline = points.Select(point => new ProfilePoint(point.IntoKerb / 1000, point.Height / 1000)).ToArray();
-        var profile = new KerbProfile(type.ToString(), Array.AsReadOnly(outline))
+        var profile = new KerbProfile(Name(type), Array.AsReadOnly(outline))
         {
             DimensionsMillimetres = new System.Collections.ObjectModel.ReadOnlyDictionary<string, double>(values)
         };
@@ -153,16 +175,15 @@ internal static class KerbProfiles
         if (run > width + Coincidence)
             throw new ArgumentException("The roll does not fit the block width. Increase W or adjust Hu, R1, or R2.");
 
-        // The curved run is tangent to horizontal ends. Any spare width is split evenly.
-        double lead = Math.Max(0, width - run) / 2;
+        // J1 finishes at the rear edge. The level approach is on the road side.
+        double lead = Math.Max(0, width - run);
         ProfilePoint start = new(lead, 0);
         ProfilePoint tangency = new(lead + lower * sine, lower * riseRatio);
-        ProfilePoint end = new(width - lead, rise);
+        ProfilePoint end = new(width, rise);
         var top = new List<ProfilePoint> { new(0, 0) };
         AddPoint(top, start);
         AddArc(top, new(lead, lower), lower, start, tangency, angle);
         AddArc(top, new(end.IntoKerb, rise - upper), upper, tangency, end, -angle);
-        AddPoint(top, new(width, rise));
 
         var outline = new List<ProfilePoint> { new(0, -depth), new(width, -depth) };
         top.Reverse();

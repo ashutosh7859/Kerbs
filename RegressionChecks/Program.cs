@@ -31,8 +31,8 @@ catch (InvalidOperationException e) when (e.Message.Contains("hole", StringCompa
     // Distinct crossings must survive the endpoint fix.
 }
 
-var dimensions = KerbProfiles.Dimensions(KerbType.Rolled).ToDictionary(item => item.Key, item => item.Default);
-KerbProfile profile = KerbProfiles.Build(KerbType.Rolled, dimensions);
+var dimensions = KerbProfiles.Dimensions(KerbType.RolledJ1).ToDictionary(item => item.Key, item => item.Default);
+KerbProfile profile = KerbProfiles.Build(KerbType.RolledJ1, dimensions);
 double turn = 20 * Math.PI / 180;
 var start = new Point3(0, 0, 0);
 var join = new Point3(0.05, 0, 0);
@@ -54,6 +54,7 @@ Check(KerbRunLog.ReasonCode("Surface elevation lookup failed at X=700001, Y=6000
     "Only the diagnostic code may be emitted for an elevation failure.");
 Check(KerbRunLog.ReasonCode(@"Unrecognized Autodesk error in C:\Confidential\Site.dwg.") == "rejected",
     "Unrecognized diagnostics must not pass through their raw message.");
+ProfileChecks.Run();
 ShapeLogChecks.Run();
 Console.WriteLine("TIN boundary, narrow hole, adjacent section, log reason, and local shape checks passed.");
 

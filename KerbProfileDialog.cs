@@ -31,8 +31,8 @@ internal sealed class KerbProfileDialog : Form
     internal KerbProfileDialog()
     {
         Text = "Kerb section";
-        ClientSize = new Size(810, 535);
-        MinimumSize = new Size(740, 455);
+        ClientSize = new Size(900, 590);
+        MinimumSize = new Size(810, 510);
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
 
@@ -106,9 +106,9 @@ internal sealed class KerbProfileDialog : Form
         note.Text = SelectedType switch
         {
             KerbType.UpstandB => "Type B measures the top to the front radius tangent. The rear corner is square by default.",
-            KerbType.FlushD => "Type D shows a 150 mm rise despite the flush title. Confirm the assumed 30 mm setback and R20.",
+            KerbType.FlushD => "Type D shows a 150 mm rise despite the flush title. The setback is 50 mm by default. Confirm R20.",
             KerbType.FlushF => "Reset defaults loads 200 × 400 mm. Load F 150 × 300 selects the smaller detail.",
-            KerbType.RolledJ1 => "The level approach is at the road edge. The upper curve meets the rear edge.",
+            KerbType.RolledJ1 => "The roll is centred between equal level flats.",
             _ => ""
         };
         fields.SuspendLayout();
@@ -235,12 +235,13 @@ internal sealed class KerbProfileDialog : Form
             double maxX = outline.Max(point => point.IntoKerb);
             double minY = outline.Min(point => point.Height);
             double maxY = Math.Max(0, outline.Max(point => point.Height));
-            double scale = Math.Min((Width - 90) / (maxX - minX), (Height - 70) / (maxY - minY));
+            float unit = Font.Height;
+            double scale = Math.Min((Width - 12 * unit) / (maxX - minX), (Height - 9 * unit) / (maxY - minY));
             if (!(scale > 0))
                 return;
 
             double left = (Width - (maxX - minX) * scale) / 2;
-            double top = (Height - (maxY - minY) * scale) / 2;
+            double top = (Height - (maxY - minY) * scale) / 2 + unit;
             PointF DrawPoint(ProfilePoint point) => new(
                 (float)(left + (point.IntoKerb - minX) * scale),
                 (float)(top + (maxY - point.Height) * scale));
@@ -258,7 +259,74 @@ internal sealed class KerbProfileDialog : Form
             graphics.DrawLine(roadLine, 8, anchor.Y, anchor.X, anchor.Y);
             using var datum = new SolidBrush(Color.Firebrick);
             graphics.FillEllipse(datum, anchor.X - 3, anchor.Y - 3, 6, 6);
-            graphics.DrawString("(0, 0)", Font, datum, Math.Max(4, anchor.X - 35), anchor.Y + 8);
+            graphics.DrawString("(0, 0)", Font, datum, anchor.X - 3 * unit, anchor.Y + 4);
+
+            var dimensions = profile.DimensionsMillimetres;
+            float x0 = anchor.X, x1 = polygon[1].X;
+            float y0 = (float)top, y1 = polygon[0].Y;
+            float tick = unit * 0.22f;
+            using var line = new Pen(Color.SteelBlue, Math.Max(1, unit / 13));
+            using var extension = new Pen(Color.LightSlateGray);
+            using var ink = new SolidBrush(Color.FromArgb(23, 73, 116));
+            using var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+            void Label(string key, float x, float y)
+            {
+                string text = $"{key} {dimensions[key]:0.##}";
+                float half = graphics.MeasureString(text, Font).Width / 2;
+                if (half < Width / 2f)
+                    x = Math.Clamp(x, half, Width - half);
+                graphics.DrawString(text, Font, ink, x, y, centre);
+            }
+
+            void Mark(float x, float y) =>
+                graphics.DrawLine(line, x - tick, y + tick, x + tick, y - tick);
+
+            float baseline = y1 + unit;
+            graphics.DrawLine(line, x0, baseline, x1, baseline);
+            foreach (float x in new[] { x0, x1 })
+            {
+                graphics.DrawLine(extension, x, y1 + tick, x, baseline + tick);
+                Mark(x, baseline);
+            }
+            Label("W", (x0 + x1) / 2, baseline + unit);
+
+            float side = x1 + unit;
+            graphics.DrawLine(line, side, y0, side, y1);
+            foreach (float y in new[] { y0, anchor.Y, y1 }.Distinct())
+            {
+                graphics.DrawLine(extension, x1 + tick, y, side + tick, y);
+                Mark(side, y);
+            }
+            Label("Hu", side + 2.4f * unit, Math.Min((y0 + anchor.Y) / 2, anchor.Y - unit * 0.65f));
+            Label("D", side + 2.4f * unit, Math.Max((y1 + anchor.Y) / 2, anchor.Y + unit * 0.65f));
+
+            if (dimensions.TryGetValue("b", out double setback))
+            {
+                float split = x0 + (float)(setback * scale / 1000);
+                float level = y0 - 3.3f * unit;
+                graphics.DrawLine(line, x0, level, x1, level);
+                foreach (float x in new[] { x0, split, x1 })
+                {
+                    graphics.DrawLine(extension, x, level - tick, x, y0);
+                    Mark(x, level);
+                }
+                Label("b", Math.Min((x0 + split) / 2, split - 2 * unit), level - unit);
+                Label("Wt", Math.Max((x1 + split) / 2, split + 2 * unit), level - unit);
+            }
+
+            void Radius(string key, ProfilePoint? point, float x)
+            {
+                if (point is not { } target)
+                    return;
+                var p = DrawPoint(target);
+                float y = y0 - 1.4f * unit;
+                graphics.DrawLine(line, x, y, p.X, p.Y);
+                graphics.FillEllipse(ink, p.X - tick, p.Y - tick, 2 * tick, 2 * tick);
+                Label(key, x, y - 0.65f * unit);
+            }
+            Radius("R1", profile.FrontRadiusPoint, x0 - 2 * unit);
+            Radius("R2", profile.RearRadiusPoint, x1 + 2 * unit);
         }
     }
 }

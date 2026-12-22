@@ -12,8 +12,9 @@ internal static class ProfileChecks
             "B batter must be tangent to R20 at the lower contact.");
 
         var d = CheckSection(KerbType.FlushD, "Type D - Flush", 150, 150, 200);
-        Check(HasPoint(d, 150, 150) && Near(d.Outline[^2].IntoKerb / d.Outline[^2].Height, 30.0 / 150),
+        Check(HasPoint(d, 150, 150) && Near(d.Outline[^2].IntoKerb / d.Outline[^2].Height, 50.0 / 150),
             "D has a square back and a battered face above road level.");
+        Check(d.DimensionsMillimetres["b"] == 50 && d.DimensionsMillimetres["Wt"] == 100, "D projected widths.");
         Check(d.DimensionsMillimetres["R1"] == 20 && d.Outline.Count > 5, "D front radius.");
 
         foreach (bool small in new[] { false, true })
@@ -24,12 +25,12 @@ internal static class ProfileChecks
 
         var j = CheckSection(KerbType.RolledJ1, "Type J1 - Rolled", 400, 50, 100);
         double run = Math.Sqrt(50 * (2 * 1190 - 50));
-        double lead = 400 - run;
+        double lead = (400 - run) / 2;
         double joinX = lead + 620 * run / 1190;
-        Check(HasPoint(j, lead, 0) && HasPoint(j, joinX, 620.0 * 50 / 1190) && HasPoint(j, 400, 50),
-            "J1 must have the level lead on the road side and the common tangent point.");
-        foreach (var point in j.Outline.Skip(2).SkipLast(1))
-            Check(point.IntoKerb * 1000 < joinX ? OnCircle(point, lead, 620, 620) : OnCircle(point, 400, -520, 570),
+        Check(HasPoint(j, lead, 0) && HasPoint(j, joinX, 620.0 * 50 / 1190) && HasPoint(j, 400 - lead, 50) && HasPoint(j, 400, 50),
+            "J1 must have equal end flats and the common tangent point.");
+        foreach (var point in j.Outline.Skip(3).SkipLast(1))
+            Check(point.IntoKerb * 1000 < joinX ? OnCircle(point, lead, 620, 620) : OnCircle(point, 400 - lead, -520, 570),
                 "J1 must use lower R620 and upper R570.");
 
         var custom = Defaults(KerbType.UpstandB);
@@ -48,6 +49,9 @@ internal static class ProfileChecks
         bool small = false)
     {
         var profile = KerbProfiles.Build(type, Defaults(type, small));
+        foreach (var (key, point) in new[] { ("R1", profile.FrontRadiusPoint), ("R2", profile.RearRadiusPoint) })
+            Check(profile.DimensionsMillimetres[key] == 0 ? point is null : point.HasValue && profile.Outline.Contains(point.Value),
+                $"{type} {key} leader must end on the outline or be omitted for square corners.");
         Check(profile.Name == name && HasPoint(profile, 0, 0) &&
             HasPoint(profile, 0, -depth) && HasPoint(profile, width, -depth), $"{type} identity, datum and base.");
         var station = new SectionStation(0, new Point3(10, 20, 30), new PlanVector(1, 0));

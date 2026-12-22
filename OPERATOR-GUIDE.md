@@ -7,8 +7,8 @@
 1. Enter `KERBS` and choose an input mode.
    - **Surface** uses the XY of open, horizontal lightweight 2D polylines and takes elevations from a selected Civil 3D TIN or grid surface.
    - **Spatial** uses the XYZ of open, standard 3D polylines, including corridor exports.
-2. Choose one kerb type for the batch. Edit its dimensions in **millimetres**, check the preview at the road-edge datum, and select **Use section**. **Reset defaults** restores the selected project detail. The preview heading shows the overall block width and height.
-3. Select the polylines. In Surface mode, also select the reference surface. The command shows progress during preparation. Press Esc to cancel. Paths with existing Kerbs solids, insufficient coverage, or failed elevation queries are reported by handle before review.
+2. Choose one kerb type for the batch. Edit its dimensions in **millimetres**, check the preview at the road-edge datum, and select **Use section**. **Reset defaults** restores the selected project detail. The heading shows overall width and height. Dimension marks update in millimetres as you edit. Radius leaders point to the curves and disappear for square corners.
+3. Select the polylines. In Surface mode, choose a TIN or grid surface by name and click **OK**, or choose **Pick in drawing** to select it directly. The command shows progress during preparation. Press Esc to cancel. Paths with existing Kerbs solids, insufficient coverage, or failed elevation queries are reported by handle before review.
 4. Review the eligible paths, approve the ones to generate, and choose **Finish**.
 
 ## Project sections
@@ -18,9 +18,9 @@ The road edge is (0, 0). Positive offsets go into the block on the chosen side. 
 | Section | Width × height | Hu / D | Shape and controls |
 | --- | --- | --- | --- |
 | **B · Upstand** | 150 × 300 | 100 / 200 | 120 flat top to the R20 front tangent, 30 from the tangent to the road face. The rear is square. |
-| **D · Flush** | 150 × 350 | 150 / 200 | The section dimensions show a raised face despite the title. The 30 setback before rounding and R20 front are assumptions for review. Rear corner is square. The 8.3% maximum applies to adjacent paving. |
+| **D · Flush** | 150 × 350 | 150 / 200 | The section dimensions show a raised face despite the title. The setback is 50 before rounding (Wt 100). Confirm the assumed R20 front. Rear corner is square. The 8.3% maximum applies to adjacent paving. |
 | **F · Flush** | 200 × 400 or 150 × 300 | 0 / 400 or 0 / 300 | Square corners and a fixed zero rise. **Load F 150 × 300** loads the parenthesized pair. **Reset defaults** returns to 200 × 400. Both actions replace current edits. |
-| **J1 · Rolled** | 400 × 150 | 50 / 100 | R620 lower curve at the road and R570 upper curve at the rear. The level approach measures about 58.68 at the default settings. |
+| **J1 · Rolled** | 400 × 150 | 50 / 100 | R620 lower curve at the road and R570 upper curve at the rear. The 341.32 roll is centred between two equal 29.34 flats by default. |
 
 For B and D, **W** equals **b** plus **Wt**. Editing W or b updates Wt. Editing Wt updates W. Type B measures b to the start of the flat top. Type D measures b to the projected sharp corner before rounding. For B, D and F, **R1** and **R2** are the front and rear top radii. A zero radius gives a square corner. For J1, R1 and R2 are the lower and upper roll radii.
 

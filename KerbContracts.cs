@@ -17,6 +17,8 @@ internal sealed record PreparedPath(string Handle, IReadOnlyList<SectionStation>
 }
 internal sealed record KerbProfile(string Name, IReadOnlyList<ProfilePoint> Outline)
 {
+    internal ProfilePoint? FrontRadiusPoint { get; init; }
+    internal ProfilePoint? RearRadiusPoint { get; init; }
     internal IReadOnlyDictionary<string, double> DimensionsMillimetres { get; init; } =
         new Dictionary<string, double>();
 }

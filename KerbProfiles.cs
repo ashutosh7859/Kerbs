@@ -25,8 +25,8 @@ internal static class KerbProfiles
         KerbType.UpstandB or KerbType.FlushD =>
         [
             new("W", "Block width", 150),
-            new("b", type == KerbType.UpstandB ? "Setback to top tangent" : "Front batter setback", 30),
-            new("Wt", type == KerbType.UpstandB ? "Top width to tangent" : "Top width before rounding", 120),
+            new("b", type == KerbType.UpstandB ? "Setback to top tangent" : "Front batter setback", type == KerbType.UpstandB ? 30 : 50),
+            new("Wt", type == KerbType.UpstandB ? "Top width to tangent" : "Top width before rounding", type == KerbType.UpstandB ? 120 : 100),
             new("Hu", "Upstand above road", type == KerbType.UpstandB ? 100 : 150),
             new("D", "Depth below road", 200),
             new("R1", "Front top radius", 20), new("R2", "Rear top radius", 0)
@@ -64,6 +64,7 @@ internal static class KerbProfiles
         double rise = values["Hu"];
         double frontRadius = values["R1"];
         double rearRadius = values["R2"];
+        var radiusPoints = new ProfilePoint?[2];
         List<ProfilePoint> points;
         switch (type)
         {
@@ -89,17 +90,17 @@ internal static class KerbProfiles
                 }
                 points = RoundCorners(
                     [new(0, -depth), new(width, -depth), new(width, rise), new(batter, rise), new(0, 0)],
-                    [0, 0, rearRadius, frontRadius, 0]);
+                    [0, 0, rearRadius, frontRadius, 0], radiusPoints);
                 break;
             case KerbType.FlushF:
                 if (rise != 0)
                     throw new ArgumentException("A flush kerb has zero upstand.");
                 points = RoundCorners(
                     [new(0, -depth), new(width, -depth), new(width, 0), new(0, 0)],
-                    [0, 0, rearRadius, frontRadius]);
+                    [0, 0, rearRadius, frontRadius], radiusPoints);
                 break;
             case KerbType.RolledJ1:
-                points = RolledOutline(width, depth, Positive("Hu"), Positive("R1"), Positive("R2"));
+                points = RolledOutline(width, depth, Positive("Hu"), Positive("R1"), Positive("R2"), radiusPoints);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(type));
@@ -108,6 +109,8 @@ internal static class KerbProfiles
         var outline = points.Select(point => new ProfilePoint(point.IntoKerb / 1000, point.Height / 1000)).ToArray();
         var profile = new KerbProfile(Name(type), Array.AsReadOnly(outline))
         {
+            FrontRadiusPoint = radiusPoints[0],
+            RearRadiusPoint = radiusPoints[1],
             DimensionsMillimetres = new System.Collections.ObjectModel.ReadOnlyDictionary<string, double>(values)
         };
         SectionGeometry.ValidateProfile(profile);
@@ -118,7 +121,7 @@ internal static class KerbProfiles
             : throw new ArgumentException($"{key} must be greater than zero.");
     }
 
-    private static List<ProfilePoint> RoundCorners(ProfilePoint[] corners, double[] radii)
+    private static List<ProfilePoint> RoundCorners(ProfilePoint[] corners, double[] radii, ProfilePoint?[] radiusPoints)
     {
         var trims = new double[corners.Length];
         var starts = new ProfilePoint[corners.Length];
@@ -155,14 +158,14 @@ internal static class KerbProfiles
 
             AddPoint(points, starts[index]);
             if (radii[index] > 0)
-                AddArc(points, centres[index], radii[index], starts[index], ends[index], sweeps[index]);
+                radiusPoints[index == 3 ? 0 : 1] = AddArc(points, centres[index], radii[index], starts[index], ends[index], sweeps[index]);
         }
         if (Length(Subtract(points[0], points[^1])) <= Coincidence)
             points.RemoveAt(points.Count - 1);
         return points;
     }
 
-    private static List<ProfilePoint> RolledOutline(double width, double depth, double rise, double lower, double upper)
+    private static List<ProfilePoint> RolledOutline(double width, double depth, double rise, double lower, double upper, ProfilePoint?[] radiusPoints)
     {
         double sum = lower + upper;
         if (!double.IsFinite(sum) || rise > sum)
@@ -175,15 +178,15 @@ internal static class KerbProfiles
         if (run > width + Coincidence)
             throw new ArgumentException("The roll does not fit the block width. Increase W or adjust Hu, R1, or R2.");
 
-        // J1 finishes at the rear edge. The level approach is on the road side.
-        double lead = Math.Max(0, width - run);
+        double lead = Math.Max(0, width - run) / 2;
         ProfilePoint start = new(lead, 0);
         ProfilePoint tangency = new(lead + lower * sine, lower * riseRatio);
-        ProfilePoint end = new(width, rise);
+        ProfilePoint end = new(width - lead, rise);
         var top = new List<ProfilePoint> { new(0, 0) };
         AddPoint(top, start);
-        AddArc(top, new(lead, lower), lower, start, tangency, angle);
-        AddArc(top, new(end.IntoKerb, rise - upper), upper, tangency, end, -angle);
+        radiusPoints[0] = AddArc(top, new(lead, lower), lower, start, tangency, angle);
+        radiusPoints[1] = AddArc(top, new(end.IntoKerb, rise - upper), upper, tangency, end, -angle);
+        AddPoint(top, new(width, rise));
 
         var outline = new List<ProfilePoint> { new(0, -depth), new(width, -depth) };
         top.Reverse();
@@ -191,7 +194,7 @@ internal static class KerbProfiles
         return outline;
     }
 
-    private static void AddArc(List<ProfilePoint> points, ProfilePoint centre, double radius,
+    private static ProfilePoint AddArc(List<ProfilePoint> points, ProfilePoint centre, double radius,
         ProfilePoint start, ProfilePoint end, double sweep)
     {
         double stepAngle = 4 * Math.Asin(Math.Sqrt(Math.Min(1, ArcTolerance / (2 * radius))));
@@ -199,6 +202,7 @@ internal static class KerbProfiles
         if (!double.IsFinite(steps) || steps > MaximumArcSteps)
             throw new ArgumentException("The radius requires too many points at the section tolerance.");
 
+        int first = points.Count - 1;
         double from = Math.Atan2(start.Height - centre.Height, start.IntoKerb - centre.IntoKerb);
         for (int index = 1; index < (int)steps; index++)
         {
@@ -206,6 +210,9 @@ internal static class KerbProfiles
             AddPoint(points, new(centre.IntoKerb + radius * Math.Cos(angle), centre.Height + radius * Math.Sin(angle)));
         }
         AddPoint(points, end);
+        // Anchor the preview leader on the sampled arc, in section metres.
+        var middle = points[(first + points.Count - 1) / 2];
+        return new(middle.IntoKerb / 1000, middle.Height / 1000);
     }
 
     private static void AddPoint(List<ProfilePoint> points, ProfilePoint point)

@@ -1,3 +1,5 @@
+using Forms = System.Windows.Forms;
+using Autodesk.Civil.ApplicationServices;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
@@ -12,6 +14,77 @@ namespace Kerbs;
 
 internal static class CivilInput
 {
+    private sealed record SurfaceChoice(ObjectId Id, string Name);
+
+    private static ObjectId SelectSurface(Document document)
+    {
+        var choices = new List<SurfaceChoice>();
+        using (var transaction = document.Database.TransactionManager.StartOpenCloseTransaction())
+        {
+            foreach (ObjectId id in CivilApplication.ActiveDocument.GetSurfaceIds())
+            {
+                if (transaction.GetObject(id, OpenMode.ForRead) is CivilSurface surface &&
+                    surface is TinSurface or GridSurface)
+                    choices.Add(new SurfaceChoice(id, surface.Name));
+            }
+        }
+
+        if (choices.Count == 0)
+        {
+            document.Editor.WriteMessage("\nNo TIN or grid surfaces in this drawing.");
+            return ObjectId.Null;
+        }
+
+        using var dialog = new Forms.Form
+        {
+            Text = "Kerbs – Select reference surface",
+            StartPosition = Forms.FormStartPosition.CenterParent,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+            Padding = new Forms.Padding(12),
+            MinimumSize = new System.Drawing.Size(440, 260),
+            ClientSize = new System.Drawing.Size(480, 300)
+        };
+        var list = new Forms.ListBox
+        {
+            Dock = Forms.DockStyle.Fill,
+            IntegralHeight = false,
+            HorizontalScrollbar = true,
+            DisplayMember = nameof(SurfaceChoice.Name),
+            DataSource = choices.OrderBy(choice => choice.Name, StringComparer.CurrentCultureIgnoreCase).ToList()
+        };
+        var buttons = new Forms.FlowLayoutPanel
+        {
+            Dock = Forms.DockStyle.Bottom,
+            AutoSize = true,
+            FlowDirection = Forms.FlowDirection.RightToLeft,
+            Padding = new Forms.Padding(0, 8, 0, 0)
+        };
+        var cancel = new Forms.Button { Text = "Cancel", AutoSize = true, DialogResult = Forms.DialogResult.Cancel };
+        var ok = new Forms.Button { Text = "OK", AutoSize = true, DialogResult = Forms.DialogResult.OK };
+        var pick = new Forms.Button { Text = "Pick in drawing", AutoSize = true, DialogResult = Forms.DialogResult.Retry };
+        buttons.Controls.AddRange([cancel, ok, pick]);
+        dialog.Controls.Add(list);
+        dialog.Controls.Add(buttons);
+        dialog.AcceptButton = ok;
+        dialog.CancelButton = cancel;
+        list.DoubleClick += (_, _) => ok.PerformClick();
+
+        var result = Application.ShowModalDialog(dialog);
+        if (result == Forms.DialogResult.OK && list.SelectedItem is SurfaceChoice selected)
+            return selected.Id;
+        if (result != Forms.DialogResult.Retry)
+            return ObjectId.Null;
+
+        var options = new PromptEntityOptions("\nSelect a reference surface: ");
+        options.SetRejectMessage("\nSelect a Civil 3D TIN or grid surface.");
+        options.AddAllowedClass(typeof(TinSurface), exactMatch: false);
+        options.AddAllowedClass(typeof(GridSurface), exactMatch: false);
+        var selection = document.Editor.GetEntity(options);
+        return selection.Status == PromptStatus.OK ? selection.ObjectId : ObjectId.Null;
+    }
+
     internal static PreparedBatch? Prepare(
         Document document, InputMode mode, double maximumLateralOffset, KerbRunLog log, KerbShapeLog? shapeLog)
     {
@@ -29,13 +102,9 @@ internal static class CivilInput
         ObjectId surfaceId = ObjectId.Null;
         if (mode == InputMode.Surface2D)
         {
-            var surfaceOptions = new PromptEntityOptions("\nSelect a reference surface: ");
-            surfaceOptions.SetRejectMessage("\nSelect a Civil 3D surface.");
-            surfaceOptions.AddAllowedClass(typeof(CivilSurface), exactMatch: false);
-            PromptEntityResult surfaceSelection = editor.GetEntity(surfaceOptions);
-            if (surfaceSelection.Status != PromptStatus.OK)
+            surfaceId = SelectSurface(document);
+            if (surfaceId.IsNull)
                 return null;
-            surfaceId = surfaceSelection.ObjectId;
         }
 
         try

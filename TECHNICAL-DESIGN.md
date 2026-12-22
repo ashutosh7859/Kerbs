@@ -43,9 +43,9 @@ An independent solid is a snapshot. Associate each successful output with its dr
 
 Use the nominal road edge as the origin. The [operator guide](OPERATOR-GUIDE.md#project-sections) lists the four project details, the two size pairs for F, and the assumptions pending review. All dimensions enter the editor in millimetres and convert to metres for section placement. The precast outline excludes bedding, haunching, foundation and adjoining pavement.
 
-- **B and D** enforce W = b + Wt. For B, the top tangent is at (b, Hu) and the circle centre is (b, Hu − R1). Solve for the tangent from the road edge to the circle before rounding the projected corner. The editor requires R1 ≤ b and R1 < Hu. For D the projected corner is (b, Hu). Its front setback and radius are estimates. In both profiles the back is square by default.
+- **B and D** enforce W = b + Wt. For B, the top tangent is at (b, Hu) and the circle centre is (b, Hu − R1). Solve for the tangent from the road edge to the circle before rounding the projected corner. The editor requires R1 ≤ b and R1 < Hu. For D the projected corner is (b, Hu). Its default b is 50 mm and Wt is 100 mm. The front radius is an estimate. In both profiles the back is square by default.
 - **F** fixes Hu at zero. The alternate size loads paired width and depth values. B, D and F allow zero corner radii and reject fillets that exceed the available edge lengths.
-- **J1** joins two tangent arcs at a common slope, with horizontal tangents at road level and the rear edge. For S = R1 + R2, the horizontal run is √(Hu × (2S − Hu)). The road-side flat takes the remaining width. Reject a rise above S or a run wider than W.
+- **J1** joins two tangent arcs at a common slope, with horizontal tangents at road level and the upper flat. For S = R1 + R2, the horizontal run is √(Hu × (2S − Hu)). Each end flat takes half the remaining width. Reject a rise above S or a run wider than W.
 - Sample curved faces to 0.05 mm chord error before lofting. Section preview, review and output use the same point sequence.
 
 ## 5. Implementation and host verification

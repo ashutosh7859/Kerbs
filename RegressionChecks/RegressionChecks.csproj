@@ -9,11 +9,17 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../KerbContracts.cs" />
+    <Compile Include="../KerbSidePlan.cs" />
+    <Compile Include="../LayerSelection.cs" />
+    <Compile Include="../CentrelineMatcher.cs" />
+    <Compile Include="../SpatialIndex.cs" />
+    <Compile Include="../KerbReviewState.cs" />
     <Compile Include="../KerbProfiles.cs" />
     <Compile Include="../KerbRunLog.cs" />
     <Compile Include="../KerbShapeLog.cs" />
     <Compile Include="../PathGeometry.cs" />
     <Compile Include="../SectionGeometry.cs" />
     <Compile Include="../SurfaceCoverage.cs" />
+    <Compile Include="../SurfaceRecoverySampler.cs" />
   </ItemGroup>
 </Project>

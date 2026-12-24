@@ -31,7 +31,8 @@ internal static class SectionGeometry
             double greatestSetback = Math.Max(minimumOffset * turn, maximumOffset * turn);
             double firstAdvance = dx * first.Tangent.X + dy * first.Tangent.Y;
             double secondAdvance = dx * second.Tangent.X + dy * second.Tangent.Y;
-            if (Math.Min(firstAdvance, secondAdvance) <= greatestSetback)
+            if (firstAdvance <= greatestSetback * second.MiterScale ||
+                secondAdvance <= greatestSetback * first.MiterScale)
                 return $"Adjacent sections fold on this side near station {second.Distance:G6} m.";
         }
 
@@ -78,8 +79,8 @@ internal static class SectionGeometry
         if (!double.IsFinite(length) || length == 0)
             throw new ArgumentException("The section station has an invalid plan tangent.", nameof(station));
 
-        double normalX = -sideSign * tangent.Y / length;
-        double normalY = sideSign * tangent.X / length;
+        double normalX = -sideSign * tangent.Y * station.MiterScale / length;
+        double normalY = sideSign * tangent.X * station.MiterScale / length;
         // Orient the section normal with the path tangent on either side, preserving the first vertex.
         bool reversed = doubledArea * sideSign < 0;
         var points = new Point3[count];

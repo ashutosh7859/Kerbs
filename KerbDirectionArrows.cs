@@ -99,9 +99,9 @@ internal sealed class KerbDirectionArrows
                 from.Anchor.X + (to.Anchor.X - from.Anchor.X) * fraction,
                 from.Anchor.Y + (to.Anchor.Y - from.Anchor.Y) * fraction);
             double elevation = from.Anchor.Z + (to.Anchor.Z - from.Anchor.Z) * fraction;
+            // A mitred section normal can point across the leg. Follow the sampled path.
             var direction = new Vector2d(
-                from.Tangent.X + (to.Tangent.X - from.Tangent.X) * fraction,
-                from.Tangent.Y + (to.Tangent.Y - from.Tangent.Y) * fraction).GetNormal();
+                to.Anchor.X - from.Anchor.X, to.Anchor.Y - from.Anchor.Y).GetNormal();
             var normal = new Vector2d(-direction.Y, direction.X);
             Point2d tip = centre + direction * (arrowSize * 0.5);
             Point2d tail = centre - direction * (arrowSize * 0.5);

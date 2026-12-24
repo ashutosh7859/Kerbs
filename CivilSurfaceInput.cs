@@ -73,7 +73,7 @@ internal sealed partial class SurfaceCoverage
         }
         catch (PointNotOnEntityException exception)
         {
-            throw new InvalidOperationException($"The surface has no elevation at {Location(point)}.", exception);
+            throw new MissingSurfaceElevationException($"The surface has no elevation at {Location(point)}.", exception);
         }
         catch (Exception exception) when (exception is AcadException or ArgumentException or InvalidOperationException)
         {
@@ -90,16 +90,18 @@ internal sealed partial class SurfaceCoverage
         {
             PreparationProgress.CheckCancellation();
             using ObjectIdCollection ids = extract();
+            int loop = 0;
             foreach (ObjectId id in ids)
             {
                 PreparationProgress.CheckCancellation();
+                loop++;
                 List<XY> points = ReadBorder(scratch.GetObject(id, OpenMode.ForRead), scratch);
                 for (int i = 0; i < points.Count; i++)
                 {
                     XY a = points[i];
                     XY b = points[(i + 1) % points.Count];
                     if (a != b)
-                        result.Add(new Edge(a, b).Ordered);
+                        result.Add(new Edge(a, b).Ordered with { Loop = loop });
                 }
             }
         }

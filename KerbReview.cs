@@ -6,41 +6,83 @@ using Autodesk.AutoCAD.GraphicsInterface;
 
 namespace Kerbs;
 
-internal static class KerbReview
+internal static partial class KerbReview
 {
-    internal static IReadOnlyList<ApprovedPath>? Run(
-        Document document, IReadOnlyList<PreparedPath> paths, KerbProfile profile, KerbRunLog log)
+    private static ReviewDialog? active;
+
+    internal static bool FocusExisting()
     {
-        if (paths.Count == 0)
-            return Array.Empty<ApprovedPath>();
+        if (active is null)
+            return false;
+        active.WindowState = System.Windows.Forms.FormWindowState.Normal;
+        active.Activate();
+        return true;
+    }
 
+    internal static bool Open(Document document, PreparedBatch batch, KerbProfile profile,
+        KerbRunLog log, HashSet<ObjectId> tracked, Action<IReadOnlyList<ApprovedPath>> generate, Action endRun)
+    {
         Editor editor = document.Editor;
-        editor.WriteMessage("\nCyan arrows show the current path direction. Orange ticks mark the selected kerb side.");
-        editor.WriteMessage($"\nMagenta shows the footprint and sample sections for {profile.Name}.");
-        editor.WriteMessage("\nDirection reverses the focused path. Markers saves arrows on a drawing layer.");
-        editor.WriteMessage("\nBulk fills unset sides. Approve each path you want to include.");
 
-        ReviewRow[] rows = paths.Select(path => new ReviewRow(path)).ToArray();
-        using var preview = new PathPreview();
+        ReviewRow[] rows = BuildRows(batch, profile);
+        var history = new Stack<(int Index, (int Index, RowState State)[] Changes)>();
+        var plan = new KerbSidePlan(rows.Select(r => r.Path));
+        KerbSidePlan.Trace[] guides = [];
+        if (batch.Centrelines is { } input)
+        {
+            guides = new KerbSidePlan(input.Lines).Traces;
+            try
+            {
+                using var progress = new PreparationProgress("Matching road centrelines", rows.Length);
+                var matcher = new CentrelineMatcher(plan, guides, input.MinimumOffset, input.MaximumOffset,
+                    PreparationProgress.CheckCancellation);
+                var changes = new List<(int, RowState)>();
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    progress.Advance();
+                    if (!rows[i].Eligible) continue;
+                    var match = matcher.Match(i);
+                    rows[i].Match = match;
+                    if (match.Side.HasValue)
+                    {
+                        changes.Add((i, new RowState(rows[i])));
+                        rows[i].RestoreSuggestion();
+                    }
+                    log.Write("centreline_match", new { rows[i].Path.Handle, result = match.Result.ToString(),
+                        side = match.Side?.ToString() });
+                }
+                if (changes.Count > 0)
+                    history.Push((0, changes.ToArray()));
+                editor.WriteMessage($"\nCentreline sides suggested for {changes.Count} kerbs. " +
+                    $"{batch.Paths.Count - changes.Count} left unset. Check the triangles before approval.");
+                log.Write("centrelines", new { count = guides.Length, input.MinimumOffset, input.MaximumOffset,
+                    assigned = changes.Count });
+            }
+            catch (OperationCanceledException)
+            {
+                editor.WriteMessage("\nCentreline matching cancelled.");
+                return false;
+            }
+        }
+        var preview = new PathPreview();
         KerbDirectionArrows? markers = null;
         PreparedPath? displayedPath = null;
         KerbSide? displayedSide = null;
-        string? clearanceIssue = null;
-        int index = 0;
-        while (true)
+        int index = Math.Max(0, Array.FindIndex(rows, r => r.Eligible));
+        var dialog = new ReviewDialog(rows, profile.Name, plan, guides, batch.Centrelines?.MaximumOffset ?? 0);
+        void RefreshPreview()
         {
             ReviewRow row = rows[index];
             if (displayedPath != row.Path || displayedSide != row.Side)
             {
                 preview.Clear();
-                preview.Draw(row.Path, row.Side, profile);
+                if (row.Eligible) preview.Draw(row.Path, row.Side, profile);
+                if (dialog.AutoZoom && displayedPath?.Handle != row.Path.Handle)
+                    preview.Zoom(editor);
                 editor.UpdateScreen();
                 displayedPath = row.Path;
                 displayedSide = row.Side;
-                clearanceIssue = row.Side is KerbSide side
-                    ? SectionGeometry.PathClearanceIssue(row.Path, profile, side)
-                    : null;
-                if (clearanceIssue is not null)
+                if (row.Issue is { } clearanceIssue)
                 {
                     editor.WriteMessage($"\nSource {row.Path.Handle}. {clearanceIssue}");
                     log.Write("side_invalid", new { row.Path.Handle, side = row.Side.ToString(), row.Path.IsReversed,
@@ -48,38 +90,112 @@ internal static class KerbReview
                 }
             }
 
-            var (action, _) = Prompt(
-                document, preview,
-                $"\nKerb {index + 1}/{rows.Length}, source {row.Path.Handle}, {row.Status}, " +
-                $"side {row.Side?.ToString() ?? "unset"}, direction {(row.Path.IsReversed ? "reversed" : "as drawn")}",
-                Keywords);
+            dialog.UpdateState(index, markers?.LayerName, history.Count > 0);
+        }
+
+        void RefreshMarkers(ReviewRow row)
+        {
+            if (markers is null)
+                return;
+            try { markers.Refresh(row.Path); }
+            catch (Exception exception)
+            {
+                dialog.ShowError($"Could not refresh saved markers for source {row.Path.Handle} " +
+                    $"on layer {markers.LayerName}. {exception.Message}");
+            }
+        }
+
+        void Edit(Action change)
+        {
+            int prior = index;
+            var before = rows.Select(r => new RowState(r)).ToArray();
+            change();
+            var changes = before.Select((state, i) => (Index: i, State: state))
+                .Where(entry => entry.State != new RowState(rows[entry.Index])).ToArray();
+            if (changes.Length > 0)
+                history.Push((prior, changes));
+            RefreshPreview();
+        }
+
+        void ApplyPlan(PlanEdit edit)
+        {
+            if (edit.Single is int selected)
+            {
+                index = selected;
+                if (edit.Choices.TryGetValue(selected, out var choice) && choice is { } side)
+                {
+                    rows[index].Place(side);
+                    log.Write("plan_side_selected", new { rows[index].Path.Handle, side = rows[index].Side.ToString() });
+                }
+                return;
+            }
+            int assigned = ApplyBrush(rows, edit.Choices);
+            log.Write("road_brush", new { assigned });
+        }
+
+        void Apply(ReviewAction action)
+        {
+            ReviewRow row = rows[index];
+            if (!row.Eligible && action is ReviewAction.Left or ReviewAction.Right or ReviewAction.Direction
+                or ReviewAction.Approve or ReviewAction.Skip or ReviewAction.Flip or ReviewAction.ClearSide
+                or ReviewAction.RestoreSuggestion)
+                return;
             switch (action)
             {
-                case null:
-                    return null;
-                case "Left":
-                case "Right":
-                    row.SelectSide(action == "Left" ? KerbSide.Left : KerbSide.Right);
-                    log.Write("side_selected", new { row.Path.Handle, side = action, row.Path.IsReversed });
+                case ReviewAction.Left:
+                case ReviewAction.Right:
+                    row.SelectSide(action == ReviewAction.Left ? KerbSide.Left : KerbSide.Right);
+                    log.Write("side_selected", new { row.Path.Handle, side = action.ToString(), row.Path.IsReversed });
                     break;
-                case "Direction":
+                case ReviewAction.Direction:
                     row.Reverse();
                     log.Write("direction_changed", new { row.Path.Handle, row.Path.IsReversed });
-                    if (markers is not null)
+                    RefreshMarkers(row);
+                    break;
+                case ReviewAction.Flip:
+                    row.Flip();
+                    log.Write("side_flipped", new { row.Path.Handle, side = row.Side.ToString() });
+                    break;
+                case ReviewAction.ClearSide:
+                    row.Place(null);
+                    log.Write("side_cleared", new { row.Path.Handle });
+                    break;
+                case ReviewAction.RestoreSuggestion:
+                    row.RestoreSuggestion();
+                    log.Write("centreline_restored", new { row.Path.Handle, side = row.Side.ToString() });
+                    break;
+                case ReviewAction.Undo:
+                    if (!history.TryPop(out var previous))
+                        break;
+                    index = previous.Index;
+                    foreach (var (i, state) in previous.Changes)
                     {
-                        try
+                        bool reversed = rows[i].Path.IsReversed != state.Reversed;
+                        state.Restore(rows[i]);
+                        if (reversed)
+                            RefreshMarkers(rows[i]);
+                    }
+                    log.Write("review_undo", new { rows[index].Path.Handle });
+                    break;
+                case ReviewAction.ApproveReady:
+                    int approved = ApproveReady(rows);
+                    log.Write("approved_ready", new { approved });
+                    if (!rows[index].Eligible || rows[index].Status != ReviewStatus.Pending)
+                        index = NextPending(rows, index);
+                    break;
+                case ReviewAction.NextCheck:
+                    for (int offset = 1; offset <= rows.Length; offset++)
+                    {
+                        int candidate = (index + offset) % rows.Length;
+                        if (rows[candidate].NeedsCheck)
                         {
-                            markers.Refresh(row.Path);
-                        }
-                        catch (Exception exception)
-                        {
-                            editor.WriteMessage(
-                                $"\nCould not refresh saved markers for source {row.Path.Handle} " +
-                                $"on layer {markers.LayerName}. {exception.Message}");
+                            index = candidate;
+                            dialog.FramePath(index);
+                            break;
                         }
                     }
                     break;
-                case "Markers":
+                case ReviewAction.Markers:
                     if (markers is not null)
                     {
                         editor.WriteMessage($"\nThis review already has direction marker layer {markers.LayerName}.");
@@ -88,18 +204,19 @@ internal static class KerbReview
 
                     try
                     {
-                        markers = KerbDirectionArrows.Create(document, rows.Select(candidate => candidate.Path).ToArray());
+                        markers = KerbDirectionArrows.Create(document, rows.Where(r => r.Eligible).Select(candidate => candidate.Path).ToArray());
                     }
                     catch (Exception exception)
                     {
-                        editor.WriteMessage($"\nCould not save direction markers. {exception.Message}");
+                        dialog.ShowError($"\nCould not save direction markers. {exception.Message}");
                         break;
                     }
                     editor.WriteMessage($"\nDirection markers are on layer {markers.LayerName}.");
                     break;
-                case "Bulk":
+                case ReviewAction.BulkLeft:
+                case ReviewAction.BulkRight:
                     ReviewRow[] unsetRows = rows
-                        .Where(candidate => candidate.Status == ReviewStatus.Pending && candidate.Side is null)
+                        .Where(candidate => candidate.Unset)
                         .ToArray();
                     if (unsetRows.Length == 0)
                     {
@@ -107,26 +224,19 @@ internal static class KerbReview
                         break;
                     }
 
-                    var (bulkSide, drawingDeactivated) = Prompt(
-                        document, preview, $"\nSet the side for {unsetRows.Length} unassigned pending path(s)",
-                        ["Left", "Right"]);
-                    if (drawingDeactivated)
-                        return null;
-                    if (bulkSide is null)
-                        break;
-
+                    var bulkSide = action == ReviewAction.BulkLeft ? KerbSide.Left : KerbSide.Right;
                     foreach (ReviewRow unsetRow in unsetRows)
-                        unsetRow.SelectSide(bulkSide == "Left" ? KerbSide.Left : KerbSide.Right);
-                    log.Write("bulk_side_selected", new { side = bulkSide, assigned = unsetRows.Length });
+                        unsetRow.SelectSide(bulkSide, SideSource.Bulk);
+                    log.Write("bulk_side_selected", new { side = bulkSide.ToString(), assigned = unsetRows.Length });
                     break;
-                case "Approve":
+                case ReviewAction.Approve:
                     if (row.Side is null)
                     {
-                        editor.WriteMessage("\nChoose Left or Right before approving this path.");
+                        editor.WriteMessage("\nPlace the block before approving this path.");
                         break;
                     }
 
-                    if (clearanceIssue is not null)
+                    if (row.Issue is { } clearanceIssue)
                     {
                         editor.WriteMessage($"\nChoose another side or skip this path. {clearanceIssue}");
                         break;
@@ -136,107 +246,241 @@ internal static class KerbReview
                     log.Write("path_approved", new { row.Path.Handle, side = row.Side.ToString(), row.Path.IsReversed });
                     index = NextPending(rows, index);
                     break;
-                case "Skip":
+                case ReviewAction.Skip:
                     row.Status = ReviewStatus.Skipped;
                     log.Write("path_skipped", new { row.Path.Handle });
                     index = NextPending(rows, index);
                     break;
-                case "Previous":
+                case ReviewAction.Previous:
                     index = Math.Max(index - 1, 0);
                     break;
-                case "Next":
+                case ReviewAction.Next:
                     index = Math.Min(index + 1, rows.Length - 1);
                     break;
-                case "Zoom":
+                case ReviewAction.Zoom:
                     preview.Zoom(editor);
+                    editor.UpdateScreen();
                     break;
-                case "Finish":
-                    var approved = new List<ApprovedPath>();
-                    int skipped = 0;
-                    foreach (ReviewRow candidate in rows)
-                    {
-                        if (candidate.Status == ReviewStatus.Approved && candidate.Side is KerbSide selectedSide)
-                            approved.Add(new ApprovedPath(candidate.Path, selectedSide));
-                        else if (candidate.Status == ReviewStatus.Skipped)
-                            skipped++;
-                    }
-                    editor.WriteMessage(
-                        $"\nKerb review finished with {approved.Count} approved, {skipped} skipped, " +
-                        $"and {rows.Length - approved.Count - skipped} pending.");
-                    log.Write("review_finished", new { approved = approved.Count, skipped,
-                        pending = rows.Length - approved.Count - skipped });
-                    return approved;
             }
         }
-    }
 
-    private static readonly string[] Keywords =
-        ["Left", "Right", "Direction", "Markers", "Bulk", "Approve", "Skip", "Previous", "Next", "Zoom", "Finish"];
+        var documents = Application.DocumentManager;
+        var database = document.Database;
+        var reviewSpace = database.CurrentSpaceId;
+        bool ownsLog = false;
+        bool closed = false, busy = false, stale = false, generating = false;
+
+        // Resolve the actual entity, even when several kerbs overlap in plan.
+        // This is a focus operation only. No side, approval or undo entry changes.
+        void InspectInDrawing()
+        {
+            int selected;
+            try
+            {
+                Application.MainWindow.Focus();
+                while (true)
+                {
+                    var picked = editor.GetEntity("\nPick a kerb in this review to inspect its side, or Esc to return: ");
+                    if (picked.Status != PromptStatus.OK || closed || stale ||
+                        documents.MdiActiveDocument != document || database.CurrentSpaceId != reviewSpace)
+                        return;
+                    string handle = picked.ObjectId.Handle.ToString();
+                    selected = Array.FindIndex(rows, r => r.Path.Handle == handle);
+                    if (selected >= 0)
+                        break;
+                    editor.WriteMessage("\nThat object is not a selected kerb in this review.");
+                }
+            }
+            catch (Autodesk.AutoCAD.Runtime.Exception ex)
+            {
+                if (!closed && ex.ErrorStatus != Autodesk.AutoCAD.Runtime.ErrorStatus.UserBreak)
+                    editor.WriteMessage($"\nCould not pick a kerb. {ex.Message}");
+                return;
+            }
+            index = selected;
+            dialog.FramePath(index);
+            RefreshPreview();
+        }
+
+        void MarkStale(ObjectId id)
+        {
+            if (closed || generating || stale || !tracked.Contains(id))
+                return;
+            stale = true;
+            // Never erase transients or open a transaction inside a database notification.
+            Application.Idle += ShowStale;
+        }
+
+        void Modified(object sender, ObjectEventArgs e) => MarkStale(e.DBObject.ObjectId);
+        void Erased(object sender, ObjectErasedEventArgs e) => MarkStale(e.DBObject.ObjectId);
+
+        void ClearPreview()
+        {
+            try { preview.Clear(); }
+            catch (Exception) { log.Write("preview_cleanup_failed", new { }); }
+        }
+
+        void ShowStale(object? sender, EventArgs e)
+        {
+            if (busy || (!closed && !editor.IsQuiescent))
+                return;
+            Application.Idle -= ShowStale;
+            if (closed)
+                return;
+            ClearPreview();
+            dialog.InvalidateInputs();
+        }
+
+        void Cleanup()
+        {
+            if (closed)
+                return;
+            closed = true;
+            active = null;
+            Application.Idle -= ShowStale;
+            documents.DocumentToBeDeactivated -= OnLeave;
+            documents.DocumentToBeDestroyed -= OnLeave;
+            database.ObjectModified -= Modified;
+            database.ObjectErased -= Erased;
+            ClearPreview();
+            if (!generating && ownsLog)
+                log.Write("cancelled", new { phase = "review" });
+            if (ownsLog)
+                endRun();
+        }
+
+        void OnLeave(object sender, DocumentCollectionEventArgs e)
+        {
+            if (e.Document != document || closed)
+                return;
+            Cleanup();
+            dialog.Close();
+        }
+
+        void Finish()
+        {
+            var approved = ApprovedForGeneration(rows);
+            if (approved.Length == 0)
+                return;
+            int skipped = rows.Count(r => r.Status == ReviewStatus.Skipped);
+            log.Write("review_finished", new { approved = approved.Length, skipped, pending = batch.Paths.Count - approved.Length - skipped });
+            generating = true;
+            preview.Clear();
+            dialog.Hide();
+            generate(approved);
+        }
+
+        // Return to Civil 3D's command context for drawing work. Never let exceptions
+        // escape the host callback, or hold a document lock while the user navigates.
+        async Task Dispatch(Action action)
+        {
+            if (busy || closed || stale)
+                return;
+            busy = true;
+            try
+            {
+                if (documents.MdiActiveDocument != document || !editor.IsQuiescent)
+                {
+                    dialog.UpdateState(index, markers?.LayerName, history.Count > 0);
+                    dialog.ShowError("Finish the current drawing command before using the review controls.");
+                    return;
+                }
+                if (database.CurrentSpaceId != reviewSpace)
+                {
+                    dialog.UpdateState(index, markers?.LayerName, history.Count > 0);
+                    dialog.ShowError("Return to the original drawing space before continuing review.");
+                    return;
+                }
+                dialog.Enabled = false;
+                Exception? failure = null;
+                await documents.ExecuteInCommandContextAsync(_ =>
+                {
+                    try
+                    {
+                        if (!closed && !stale && documents.MdiActiveDocument == document && database.CurrentSpaceId == reviewSpace)
+                            action();
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    return Task.CompletedTask;
+                }, null);
+                if (failure is not null)
+                    throw new InvalidOperationException(failure.Message, failure);
+            }
+            catch (Exception ex)
+            {
+                if (!closed)
+                {
+                    log.Write("run_failed", new { });
+                    Application.ShowAlertDialog($"Kerb review stopped. {ex.Message}");
+                    dialog.Close();
+                }
+            }
+            finally
+            {
+                busy = false;
+                if (!closed)
+                {
+                    if (generating)
+                        dialog.Close();
+                    else
+                        dialog.Enabled = true;
+                }
+            }
+        }
+
+        dialog.PlanEdited = edit => _ = Dispatch(() => Edit(() => ApplyPlan(edit)));
+        dialog.ActionRequested = action => _ = Dispatch(() =>
+        {
+            if (action == ReviewAction.Generate)
+                Finish();
+            else if (action == ReviewAction.PickCad)
+                InspectInDrawing();
+            else if (action is ReviewAction.Undo or ReviewAction.Markers or ReviewAction.Previous or
+                ReviewAction.Next or ReviewAction.NextCheck or ReviewAction.Zoom)
+            {
+                Apply(action);
+                RefreshPreview();
+            }
+            else
+                Edit(() => Apply(action));
+        });
+        dialog.PathSelected = selected => _ = Dispatch(() =>
+        {
+            index = selected;
+            RefreshPreview();
+        });
+        dialog.FormClosed += (_, _) => Cleanup();
+        try
+        {
+            active = dialog;
+            documents.DocumentToBeDeactivated += OnLeave;
+            documents.DocumentToBeDestroyed += OnLeave;
+            database.ObjectModified += Modified;
+            database.ObjectErased += Erased;
+            RefreshPreview();
+            Application.ShowModelessDialog(dialog);
+            ownsLog = true;
+            if (closed)
+                endRun();
+            return true;
+        }
+        catch
+        {
+            Cleanup();
+            dialog.Dispose();
+            throw;
+        }
+    }
 
     private static int NextPending(ReviewRow[] rows, int currentIndex)
     {
         for (int offset = 1; offset < rows.Length; offset++)
         {
             int index = (currentIndex + offset) % rows.Length;
-            if (rows[index].Status == ReviewStatus.Pending)
+            if (rows[index].Eligible && rows[index].Status == ReviewStatus.Pending)
                 return index;
         }
         return currentIndex;
-    }
-
-    private static (string? Action, bool DrawingDeactivated) Prompt(
-        Document document, PathPreview preview, string message, string[] keywords)
-    {
-        DocumentCollection documents = Application.DocumentManager;
-        bool drawingDeactivated = false;
-        void ClearOnDeactivation(object sender, DocumentCollectionEventArgs e)
-        {
-            if (e.Document != document)
-                return;
-
-            drawingDeactivated = true;
-            preview.Clear();
-        }
-
-        var prompt = new PromptKeywordOptions(message) { AllowNone = false };
-        foreach (string keyword in keywords)
-            prompt.Keywords.Add(keyword);
-
-        documents.DocumentToBeDeactivated += ClearOnDeactivation;
-        try
-        {
-            PromptResult result = document.Editor.GetKeywords(prompt);
-            return (!drawingDeactivated && result.Status == PromptStatus.OK ? result.StringResult : null, drawingDeactivated);
-        }
-        finally
-        {
-            documents.DocumentToBeDeactivated -= ClearOnDeactivation;
-        }
-    }
-
-    private enum ReviewStatus { Pending, Approved, Skipped }
-
-    private sealed class ReviewRow(PreparedPath path)
-    {
-        private readonly PreparedPath _source = path;
-        private PreparedPath? _reversed;
-        internal PreparedPath Path => _reversed ?? _source;
-        internal KerbSide? Side { get; private set; }
-        internal ReviewStatus Status { get; set; }
-
-        internal void SelectSide(KerbSide side)
-        {
-            if (Side != side || Status == ReviewStatus.Skipped)
-                Status = ReviewStatus.Pending;
-            Side = side;
-        }
-
-        internal void Reverse()
-        {
-            _reversed = _reversed is null ? PathGeometry.Reverse(_source) : null;
-            if (Status == ReviewStatus.Approved)
-                Status = ReviewStatus.Pending;
-        }
     }
 
     private sealed class PathPreview : IDisposable

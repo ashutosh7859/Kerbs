@@ -77,7 +77,10 @@ internal sealed class KerbRunLog : IDisposable
             message.Contains("elevation lookup", StringComparison.OrdinalIgnoreCase) ||
             message.Contains("invalid elevation", StringComparison.OrdinalIgnoreCase))
             return "elevation_lookup";
-        if (message.Contains("hole", StringComparison.OrdinalIgnoreCase) ||
+        if (message.StartsWith("Border conflict", StringComparison.Ordinal))
+            return "surface_border_conflict";
+        if (message.Contains("visible surface", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("hole", StringComparison.OrdinalIgnoreCase) ||
             message.Contains("Continuous coverage", StringComparison.OrdinalIgnoreCase))
             return "surface_coverage";
         if (message.Contains("coincide", StringComparison.OrdinalIgnoreCase))

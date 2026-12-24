@@ -1,5 +1,33 @@
 namespace Kerbs;
 
+internal sealed class RecoveryDisabledException(string message) : InvalidOperationException(message);
+
+internal sealed record SurfaceCheck(string? Failure, SurfaceRecovery? Applied = null,
+    SurfaceRecovery? Preview = null, string? PreviewFailure = null)
+{
+    internal static IEnumerable<string> Summary(IReadOnlyList<SurfaceCheck> results, SurfaceSampling sampling)
+    {
+        int failed = results.Count(c => c.Failure != null);
+        int applied = results.Count(c => c.Applied != null);
+        yield return $"{results.Count} checked, {failed} failed, {results.Count - failed} passed ({applied} need individual review).";
+        if (failed == 0 || sampling.Exterior && sampling.Gaps)
+            yield break;
+
+        var candidates = results.Where(c => c.Preview != null).Select(c => c.Preview!.Kind).ToArray();
+        int exterior = candidates.Count(kind => kind == RecoveryKind.Exterior);
+        int gaps = candidates.Count(kind => !kind.HasFlag(RecoveryKind.Exterior));
+        int both = candidates.Length - exterior - gaps;
+        yield return $"Recovery preview with Exterior and Gaps on at {sampling.PreviewOptions.LimitMillimetres} mm. " +
+            $"{candidates.Length} of {failed} failed paths would pass coverage with individual review, " +
+            $"{failed - candidates.Length} remain unresolved.";
+        if (candidates.Length > 0)
+        {
+            yield return $"Preview paths by option needed — Exterior only {exterior}, Gaps only {gaps}, both {both}.";
+            yield return "Preview only. Enable the required options in KERBS and check each recovered path.";
+        }
+    }
+}
+
 internal sealed partial class SurfaceCoverage
 {
     private const int MaximumCuts = 20_000;
@@ -27,7 +55,49 @@ internal sealed partial class SurfaceCoverage
         return elevation;
     }
 
-    internal IReadOnlyList<double> GetBreakFractions(PathSegment segment)
+    internal PreparedPath PreparePath(PathSource source, double maximumLateralOffset, SurfaceSampling sampling)
+    {
+        if (!sampling.Enabled)
+            return PathGeometry.Prepare(source, ElevationAt, GetBreakFractions, maximumLateralOffset);
+
+        var sampler = new RecoverySampler(this, sampling);
+        var path = PathGeometry.Prepare(source, sampler.Sample,
+            segment => GetBreakFractions(segment, sampler), maximumLateralOffset, refineLineElevations: true);
+        return path with { Recovery = sampler.Recovery };
+    }
+
+    // KERBSCHECK only. A preview never returns a path for generation, changes the
+    // requested result or increases the operator's distance limit.
+    internal SurfaceCheck CheckPath(PathSource source, SurfaceSampling sampling)
+    {
+        try
+        {
+            var path = PreparePath(source, maximumLateralOffset: 0, sampling);
+            return new(null, Applied: path.Recovery);
+        }
+        catch (InvalidOperationException ex) when ((!sampling.Exterior || !sampling.Gaps) &&
+            ex is RecoveryDisabledException or MissingSurfaceElevationException)
+        {
+            checkCancellation?.Invoke();
+            try
+            {
+                // Test the whole path. A second gap may be wider than the first
+                // reported interval or require the other recovery option.
+                var preview = PreparePath(source, 0, sampling.PreviewOptions);
+                return preview.Recovery is { } reference
+                    ? new(ex.Message, Preview: reference)
+                    : new(ex.Message, PreviewFailure: "Could not reproduce the original coverage failure.");
+            }
+            catch (Exception failure) when (failure is InvalidOperationException or ArgumentException or ArithmeticException)
+            {
+                return new(ex.Message, PreviewFailure: failure.Message);
+            }
+        }
+    }
+
+    internal IReadOnlyList<double> GetBreakFractions(PathSegment segment) => GetBreakFractions(segment, null);
+
+    private IReadOnlyList<double> GetBreakFractions(PathSegment segment, RecoverySampler? sampler)
     {
         var curve = new SegmentPlan(segment);
         var edges = new HashSet<Edge>();
@@ -73,10 +143,33 @@ internal sealed partial class SurfaceCoverage
             XY local = curve.LocalPoint(middle);
             Bounds searchPoint = Bounds.Around(world);
             Face? face = faces.Find(searchPoint).FirstOrDefault(candidate => candidate.Contains(curve, local));
-            if (face == null || !WithinBorder(curve, local, searchPoint))
-                throw new InvalidOperationException($"The path leaves the visible surface or crosses a hole at {Location(world)}.");
+            Region region = Locate(curve, local, searchPoint);
+            if (region != Region.Covered || face == null)
+            {
+                if (region == Region.Hole && sampler?.Options.Gaps != true)
+                    throw HoleReport(segment, end - start, world, face);
+                if (region == Region.Exterior && sampler?.Options.Exterior != true)
+                    throw new RecoveryDisabledException($"The path leaves the visible surface at {Location(world)}.");
+                if (region == Region.Covered && sampler?.Options.Gaps != true)
+                    throw new RecoveryDisabledException($"Continuous coverage is unverified. No visible face at {Location(world)}.");
 
-            VerifyElevation(face, world);
+                RecoveryKind kind = region == Region.Hole ? RecoveryKind.Hole :
+                    region == Region.Exterior ? RecoveryKind.Exterior : RecoveryKind.MissingFace;
+                sampler!.AddStations(segment, start, end, stations, kind);
+                start = end;
+                continue;
+            }
+
+            try
+            {
+                VerifyElevation(face, world);
+            }
+            catch (MissingSurfaceElevationException) when (sampler?.Options.Gaps == true)
+            {
+                sampler.AddStations(segment, start, end, stations, RecoveryKind.MissingElevation);
+                start = end;
+                continue;
+            }
 
             // A planar face projects contact-arc sagitta into Z by at most its gradient.
             double subdivisions = face.Grid == null
@@ -90,7 +183,16 @@ internal sealed partial class SurfaceCoverage
                 if (face.Grid != null && subdivisions > 1)
                 {
                     double previous = stations[^1];
-                    VerifyElevation(face, PathGeometry.Evaluate(segment, previous + (next - previous) / 2));
+                    var midpoint = PathGeometry.Evaluate(segment, previous + (next - previous) / 2);
+                    try
+                    {
+                        VerifyElevation(face, midpoint);
+                    }
+                    catch (MissingSurfaceElevationException) when (sampler?.Options.Gaps == true)
+                    {
+                        sampler.AddStations(segment, previous, next, stations, RecoveryKind.MissingElevation);
+                        continue;
+                    }
                 }
                 stations.Add(next);
             }
@@ -99,36 +201,125 @@ internal sealed partial class SurfaceCoverage
         return stations;
     }
 
+    private static bool MatchesElevation(Face face, Point3 point, double elevation) =>
+        face.Grid?.Matches(point, elevation) ??
+        Math.Abs(elevation - face.ElevationAt(XY.Of(point))) <= ElevationTolerance;
+
     private void VerifyElevation(Face face, Point3 point)
     {
-        double elevation = ElevationAt(point);
+        if (MatchesElevation(face, point, ElevationAt(point)))
+            return;
         if (face.Grid == null)
+            throw new InvalidOperationException($"Continuous coverage is unverified because the visible TIN and surface lookup disagree at {Location(point)}.");
+        throw new InvalidOperationException($"Grid interpolation is unverified at {Location(point)}.");
+    }
+
+    // A border parity result alone says nothing about the width of a gap.
+    // Gather independent evidence at the actual reported XY, without projecting Z.
+    private InvalidOperationException HoleReport(PathSegment segment, double fraction, Point3 point, Face? face)
+    {
+        double length = PathGeometry.GetPlanLength(segment) * fraction;
+        double distance = NearestEdgeDistance(point, RecoveryKind.Hole);
+        string reason = "Borders indicate a surface hole";
+        string evidence;
+        try
         {
-            if (Math.Abs(elevation - face.ElevationAt(XY.Of(point))) > ElevationTolerance)
-                throw new InvalidOperationException($"Continuous coverage is unverified because the visible TIN and surface lookup disagree at {Location(point)}.");
+            double elevation = ElevationAt(point);
+            string z = $"Surface Z={elevation:G12} m";
+            if (face is null)
+                evidence = $"{z}, no visible face.";
+            else if (MatchesElevation(face, point, elevation))
+            {
+                reason = "Border conflict (surface hole indicated)";
+                evidence = $"{z} agrees with the visible face within 1 mm.";
+            }
+            else
+                evidence = $"{z} disagrees with the visible face.";
         }
-        else if (!face.Grid.Matches(point, elevation))
+        catch (InvalidOperationException)
         {
-            throw new InvalidOperationException($"Grid interpolation is unverified at {Location(point)}.");
+            evidence = face is null ? "No visible face or usable Z." : "Visible face present, Z unavailable.";
+        }
+
+        return new RecoveryDisabledException($"{reason} at {Location(point)}. " +
+            $"Tested interval {Millimetres(length)} along path. Nearest border {Millimetres(distance)} from midpoint. {evidence}");
+
+        static string Millimetres(double metres) => metres < 1e-6 ? "<0.001 mm" : $"{metres * 1000:G6} mm";
+    }
+
+    private IEnumerable<Edge> ReferenceEdges(Bounds box, RecoveryKind kind)
+    {
+        if (kind == RecoveryKind.MissingFace)
+        {
+            // A gap in the mesh can lack an extracted border. From outside
+            // the visible mesh its closest point lies on a finite face edge.
+            foreach (var face in faces.Find(box))
+            {
+                yield return face.AB;
+                yield return face.BC;
+                yield return face.CA;
+            }
+        }
+        else
+        {
+            foreach (var edge in borders.Find(box))
+                yield return edge;
         }
     }
 
-    private bool WithinBorder(SegmentPlan curve, XY point, Bounds searchPoint)
+    // Distance for reporting only. Never borrow an elevation from this search.
+    private double NearestEdgeDistance(Point3 point, RecoveryKind kind)
+    {
+        var box = Bounds.Around(point);
+        double best = double.PositiveInfinity;
+        // Both indexes are nonempty. A hit in a corner of the search square
+        // need not be nearest until its distance fits inside the inscribed circle.
+        for (double radius = 0.05; double.IsFinite(radius); radius *= 4)
+        {
+            checkCancellation?.Invoke();
+            foreach (Edge edge in ReferenceEdges(box.Expand(radius), kind))
+                best = Math.Min(best, Distance(point, Project(point, edge)));
+            if (best <= radius)
+                return best;
+        }
+        throw new InvalidOperationException($"Continuous coverage is unverified. Border distance unavailable at {Location(point)}.");
+    }
+
+    private enum Region { Covered, Hole, Exterior }
+
+    private Region Locate(SegmentPlan? curve, XY point, Bounds searchPoint)
     {
         var ray = new Bounds(searchPoint.MinX, searchPoint.MinY, double.PositiveInfinity, searchPoint.MaxY);
-        bool inside = false;
+        // Keep parity per extracted loop. Even parity inside nested loops is a hole.
+        var containing = new HashSet<int>();
+        XY origin = curve?.Origin ?? default;
         foreach (Edge edge in borders.Find(ray))
         {
-            XY a = edge.A - curve.Origin;
-            XY b = edge.B - curve.Origin;
-            double side = curve.SideOf(edge, point);
-            if (side == 0 && Bounds.Between(a, b).Contains(point))
-                return true;
+            XY a = edge.A - origin;
+            XY b = edge.B - origin;
+            double side = curve?.SideOf(edge, point) ?? (b - a).Cross(point - a);
+            if (side == 0 && Bounds.Between(a.X, a.Y, b.X, b.Y).Contains(point.X, point.Y))
+                return Region.Covered;
             if ((a.Y > point.Y) != (b.Y > point.Y) && (b.Y > a.Y ? side > 0 : side < 0))
-                inside = !inside;
+            {
+                if (!containing.Add(edge.Loop))
+                    containing.Remove(edge.Loop);
+            }
         }
-        return inside;
+        return containing.Count == 0 ? Region.Exterior :
+            containing.Count % 2 == 0 ? Region.Hole : Region.Covered;
     }
+
+    private static Point3 Project(Point3 point, Edge edge)
+    {
+        XY delta = edge.B - edge.A;
+        double t = Math.Clamp((XY.Of(point) - edge.A).Dot(delta) / delta.Dot(delta), 0, 1);
+        if (t == 1)
+            return new Point3(edge.B.X, edge.B.Y, point.Z);
+        return new Point3(edge.A.X + t * delta.X, edge.A.Y + t * delta.Y, point.Z);
+    }
+
+    private static double Distance(Point3 a, Point3 b) => double.Hypot(a.X - b.X, a.Y - b.Y);
 
     private static string Location(Point3 point) => $"X={point.X:G17}, Y={point.Y:G17}";
 
@@ -148,7 +339,8 @@ internal sealed partial class SurfaceCoverage
 
     private readonly record struct Edge(XY A, XY B)
     {
-        internal Bounds Bounds => Bounds.Between(A, B);
+        internal int Loop { get; init; }
+        internal Bounds Bounds => Bounds.Between(A.X, A.Y, B.X, B.Y);
         internal Edge Ordered => A.X < B.X || A.X == B.X && A.Y <= B.Y ? this : new Edge(B, A);
     }
 
@@ -194,6 +386,17 @@ internal sealed partial class SurfaceCoverage
 
         internal bool Contains(SegmentPlan curve, XY point) =>
             curve.SideOf(AB, point) >= 0 && curve.SideOf(BC, point) >= 0 && curve.SideOf(CA, point) >= 0;
+
+        internal bool Contains(XY point, double tolerance = 0) =>
+            Inside(AB, point, tolerance) && Inside(BC, point, tolerance) && Inside(CA, point, tolerance);
+
+        private static bool Inside(Edge edge, XY point, double tolerance)
+        {
+            XY d = edge.B - edge.A;
+            return d.Cross(point - edge.A) >= -tolerance * double.Hypot(d.X, d.Y);
+        }
+
+        internal XY Centroid => new((AB.A.X + BC.A.X + CA.A.X) / 3, (AB.A.Y + BC.A.Y + CA.A.Y) / 3);
 
         internal double ElevationAt(XY point) => origin.Z + gradient.Dot(point - XY.Of(origin));
     }
@@ -250,6 +453,7 @@ internal sealed partial class SurfaceCoverage
     private sealed class SegmentPlan
     {
         private readonly PathSegment local;
+        private readonly Dictionary<double, Edge> straightCrossings = new();
         private readonly XY chord;
         private readonly XY destination;
         private readonly XY tangent;
@@ -278,7 +482,7 @@ internal sealed partial class SurfaceCoverage
             // For a minor arc, the chord box expanded by sagitta encloses the whole arc.
             // Arc length is a conservative expansion for a major arc.
             double pad = Math.Abs(segment.Bulge) <= 1 ? chordLength * (Math.Abs(segment.Bulge) / 2) : length;
-            SearchBounds = Bounds.Between(Origin, destination).Expand(pad);
+            SearchBounds = Bounds.Between(Origin.X, Origin.Y, destination.X, destination.Y).Expand(pad);
         }
 
         internal XY LocalPoint(double fraction) => XY.Of(PathGeometry.Evaluate(local, fraction));
@@ -368,9 +572,24 @@ internal sealed partial class SurfaceCoverage
 
             void Add(double fraction)
             {
-                if (fraction is > 0 and < 1)
-                    cuts.Add(fraction);
+                if (!(fraction is > 0 and < 1))
+                    return;
+                if (sweep == 0 && chord.Cross(vector) != 0)
+                {
+                    // A long border and a shorter TIN edge on the same line can
+                    // round their one crossing to adjacent doubles. Require the
+                    // same supporting line, never just a small station difference.
+                    if (SameLineAt(Math.BitDecrement(fraction)) || SameLineAt(Math.BitIncrement(fraction)))
+                        return;
+                    straightCrossings.TryAdd(fraction, edge);
+                }
+                cuts.Add(fraction);
             }
+
+            bool SameLineAt(double fraction) =>
+                straightCrossings.TryGetValue(fraction, out var previous) &&
+                vector.Cross(previous.B - previous.A) == 0 &&
+                vector.Cross(previous.A - edge.A) == 0;
 
             double? EdgeParameter(XY point)
             {
@@ -420,81 +639,6 @@ internal sealed partial class SurfaceCoverage
             double secondDerivative = grid.Hessian + grid.Gradient * Math.Abs(signedCurvature);
             double step = Math.Min(0.5, Math.Sqrt(8 * ElevationTolerance / secondDerivative));
             return Math.Max(1, Math.Ceiling(fraction * length / step));
-        }
-    }
-
-    private readonly record struct Bounds(double MinX, double MinY, double MaxX, double MaxY)
-    {
-        internal static Bounds Between(XY a, XY b) =>
-            new(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Max(a.X, b.X), Math.Max(a.Y, b.Y));
-
-        internal static Bounds Around(Point3 point) => Between(XY.Of(point), XY.Of(point)).Expand(0);
-
-        internal Bounds Expand(double pad) => new(Math.BitDecrement(MinX - pad), Math.BitDecrement(MinY - pad),
-            Math.BitIncrement(MaxX + pad), Math.BitIncrement(MaxY + pad));
-
-        internal Bounds Union(Bounds other) => new(Math.Min(MinX, other.MinX), Math.Min(MinY, other.MinY),
-            Math.Max(MaxX, other.MaxX), Math.Max(MaxY, other.MaxY));
-
-        internal bool Intersects(Bounds other) =>
-            MinX <= other.MaxX && MaxX >= other.MinX && MinY <= other.MaxY && MaxY >= other.MinY;
-
-        internal bool Contains(XY point) => MinX <= point.X && point.X <= MaxX && MinY <= point.Y && point.Y <= MaxY;
-    }
-
-    private sealed class SpatialIndex<T>
-    {
-        private sealed record Node(Bounds Bounds, int Start, int Count, Node? Left, Node? Right);
-        private readonly (T Value, Bounds Bounds)[] entries;
-        private readonly Node root;
-        private readonly Action? checkCancellation;
-
-        internal SpatialIndex(IEnumerable<T> values, Func<T, Bounds> getBounds, Action? checkCancellation)
-        {
-            this.checkCancellation = checkCancellation;
-            entries = values.Select(value => (value, getBounds(value))).ToArray();
-            root = Build(0, entries.Length);
-        }
-
-        internal IEnumerable<T> Find(Bounds query) => Find(root, query);
-
-        private IEnumerable<T> Find(Node node, Bounds query)
-        {
-            if (!node.Bounds.Intersects(query))
-                yield break;
-            if (node.Left != null && node.Right != null)
-            {
-                foreach (T value in Find(node.Left, query))
-                    yield return value;
-                foreach (T value in Find(node.Right, query))
-                    yield return value;
-                yield break;
-            }
-            for (int i = node.Start; i < node.Start + node.Count; i++)
-            {
-                if (entries[i].Bounds.Intersects(query))
-                    yield return entries[i].Value;
-            }
-        }
-
-        private Node Build(int start, int count)
-        {
-            Bounds bounds = entries[start].Bounds;
-            for (int i = start + 1; i < start + count; i++)
-            {
-                if ((i & 1023) == 0)
-                    checkCancellation?.Invoke();
-                bounds = bounds.Union(entries[i].Bounds);
-            }
-            if (count <= 16)
-                return new(bounds, start, count, null, null);
-
-            bool splitX = bounds.MaxX - bounds.MinX >= bounds.MaxY - bounds.MinY;
-            Array.Sort(entries, start, count, Comparer<(T Value, Bounds Bounds)>.Create((a, b) => splitX
-                ? a.Bounds.MinX.CompareTo(b.Bounds.MinX)
-                : a.Bounds.MinY.CompareTo(b.Bounds.MinY)));
-            int half = count / 2;
-            return new(bounds, start, count, Build(start, half), Build(start + half, count - half));
         }
     }
 }

@@ -12,12 +12,13 @@ using TinSurface = Autodesk.Civil.DatabaseServices.TinSurface;
 
 namespace Kerbs;
 
-internal static class CivilInput
+internal static partial class CivilInput
 {
     private sealed record SurfaceChoice(ObjectId Id, string Name);
 
-    private static ObjectId SelectSurface(Document document)
+    internal static ObjectId SelectSurface(Document document, out SurfaceSampling sampling, bool checkOnly = false)
     {
+        sampling = default;
         var choices = new List<SurfaceChoice>();
         using (var transaction = document.Database.TransactionManager.StartOpenCloseTransaction())
         {
@@ -37,14 +38,14 @@ internal static class CivilInput
 
         using var dialog = new Forms.Form
         {
-            Text = "Kerbs – Select reference surface",
+            Text = $"{KerbBuild.Label} – Select reference surface",
             StartPosition = Forms.FormStartPosition.CenterParent,
             MinimizeBox = false,
             MaximizeBox = false,
             ShowInTaskbar = false,
             Padding = new Forms.Padding(12),
-            MinimumSize = new System.Drawing.Size(440, 260),
-            ClientSize = new System.Drawing.Size(480, 300)
+            MinimumSize = new System.Drawing.Size(480, 330),
+            ClientSize = new System.Drawing.Size(520, 370)
         };
         var list = new Forms.ListBox
         {
@@ -65,13 +66,44 @@ internal static class CivilInput
         var ok = new Forms.Button { Text = "OK", AutoSize = true, DialogResult = Forms.DialogResult.OK };
         var pick = new Forms.Button { Text = "Pick in drawing", AutoSize = true, DialogResult = Forms.DialogResult.Retry };
         buttons.Controls.AddRange([cancel, ok, pick]);
+        var edgeOption = new Forms.CheckBox
+        {
+            Dock = Forms.DockStyle.Bottom,
+            AutoSize = true,
+            Text = "Exterior – use nearby surface Z outside the outer border"
+        };
+        var gapOption = new Forms.CheckBox
+        {
+            Dock = Forms.DockStyle.Bottom,
+            AutoSize = true,
+            Text = "Gaps – use nearby surface Z for holes and missing coverage"
+        };
+        var tolerance = new Forms.FlowLayoutPanel { Dock = Forms.DockStyle.Bottom, AutoSize = true };
+        var limit = new Forms.NumericUpDown
+        {
+            Minimum = 1, Maximum = SurfaceSampling.MaximumMillimetres, Value = SurfaceSampling.MaximumMillimetres,
+            Width = 65, Enabled = checkOnly
+        };
+        tolerance.Controls.AddRange([
+            new Forms.Label { AutoSize = true, Text = "Maximum horizontal distance (mm)", Margin = new Forms.Padding(0, 6, 4, 0) },
+            limit
+        ]);
+        edgeOption.CheckedChanged += (_, _) => limit.Enabled = checkOnly || edgeOption.Checked || gapOption.Checked;
+        gapOption.CheckedChanged += (_, _) => limit.Enabled = checkOnly || edgeOption.Checked || gapOption.Checked;
         dialog.Controls.Add(list);
+        dialog.Controls.Add(edgeOption);
+        dialog.Controls.Add(gapOption);
+        dialog.Controls.Add(tolerance);
+        if (checkOnly)
+            dialog.Controls.Add(new Forms.Label { Dock = Forms.DockStyle.Bottom, AutoSize = true,
+                Text = "KERBSCHECK also previews recovery for failed paths at this limit." });
         dialog.Controls.Add(buttons);
         dialog.AcceptButton = ok;
         dialog.CancelButton = cancel;
         list.DoubleClick += (_, _) => ok.PerformClick();
 
         var result = Application.ShowModalDialog(dialog);
+        sampling = new(edgeOption.Checked, gapOption.Checked, (int)limit.Value);
         if (result == Forms.DialogResult.OK && list.SelectedItem is SurfaceChoice selected)
             return selected.Id;
         if (result != Forms.DialogResult.Retry)
@@ -85,31 +117,43 @@ internal static class CivilInput
         return selection.Status == PromptStatus.OK ? selection.ObjectId : ObjectId.Null;
     }
 
+    internal static ObjectId[] TakePreselection(Editor editor)
+    {
+        var selection = editor.SelectImplied();
+        if (selection.Status == PromptStatus.OK && selection.Value.Count > 0)
+        {
+            var ids = selection.Value.GetObjectIds();
+            editor.SetImpliedSelection(Array.Empty<ObjectId>());
+            return ids;
+        }
+        return [];
+    }
+
     internal static PreparedBatch? Prepare(
-        Document document, InputMode mode, double maximumLateralOffset, KerbRunLog log, KerbShapeLog? shapeLog)
+        Document document, InputMode mode, double maximumLateralOffset, KerbRunLog log, KerbShapeLog? shapeLog,
+        HashSet<ObjectId> tracked, ObjectId[] preselected)
     {
         Editor editor = document.Editor;
-        var pathOptions = new PromptSelectionOptions
-        {
-            MessageForAdding = mode == InputMode.Surface2D
-                ? "\nSelect 2D lightweight kerb polylines: "
-                : "\nSelect 3D kerb polylines: "
-        };
-        PromptSelectionResult selection = editor.GetSelection(pathOptions);
-        if (selection.Status != PromptStatus.OK)
+        var selected = SelectPaths(document, mode, preselected);
+        if (selected.Length == 0)
             return null;
 
+        if (!SelectCentrelines(document, selected.ToHashSet(), tracked, out var centrelines))
+            return null;
+        SurfaceSampling sampling = default;
         ObjectId surfaceId = ObjectId.Null;
         if (mode == InputMode.Surface2D)
         {
-            surfaceId = SelectSurface(document);
+            surfaceId = SelectSurface(document, out sampling);
             if (surfaceId.IsNull)
                 return null;
+            tracked.Add(surfaceId);
         }
 
         try
         {
-            return PrepareSelected(document, mode, maximumLateralOffset, log, shapeLog, selection.Value.GetObjectIds(), surfaceId);
+            var batch = PrepareSelected(document, mode, maximumLateralOffset, log, shapeLog, selected, surfaceId, tracked, sampling);
+            return batch with { Centrelines = centrelines, Selection = selected.Select(id => id.Handle.ToString()).ToArray() };
         }
         catch (Exception exception) when (exception is OperationCanceledException or AcadException { ErrorStatus: AcadErrorStatus.UserBreak })
         {
@@ -119,12 +163,25 @@ internal static class CivilInput
     }
 
     private static PreparedBatch PrepareSelected(Document document, InputMode mode, double maximumLateralOffset,
-        KerbRunLog log, KerbShapeLog? shapeLog, ObjectId[] selected, ObjectId surfaceId)
+        KerbRunLog log, KerbShapeLog? shapeLog, ObjectId[] selected, ObjectId surfaceId, HashSet<ObjectId> tracked, SurfaceSampling sampling)
     {
         using Transaction transaction = document.Database.TransactionManager.StartTransaction();
         var sources = new List<PathSource>();
         var rejected = new List<RejectedPath>();
         var paths = new List<PreparedPath>();
+        var previews = new Dictionary<string, PathSource>();
+        PreparedBatch Complete(string? description)
+        {
+            foreach (var failure in rejected)
+            {
+                PreparationProgress.CheckCancellation();
+                if (!previews.TryGetValue(failure.Handle, out var source))
+                    continue;
+                try { failure.Plan = PathGeometry.Prepare(source, centreline: true); }
+                catch (Exception ex) when (IsInputFailure(ex)) { /* Keep the handle and original reason. */ }
+            }
+            return new(paths, rejected, description);
+        }
         var unique = selected.Distinct().ToArray();
         log.Write("selection", new { selected = unique.Length, surface = surfaceId.IsNull ? null : surfaceId.Handle.ToString() });
         var outputsByOwner = new Dictionary<ObjectId, Dictionary<ObjectId, string>>();
@@ -137,9 +194,11 @@ internal static class CivilInput
                 try
                 {
                     DBObject entity = transaction.GetObject(id, OpenMode.ForRead);
+                    tracked.Add(id);
                     var source = mode == InputMode.Surface2D
                         ? Read2D(entity, handle)
                         : Read3D(entity, handle, transaction);
+                    previews[handle] = source;
                     log.Write("source_read", new
                     {
                         handle,
@@ -156,6 +215,9 @@ internal static class CivilInput
                     else
                     {
                         sources.Add(source);
+                        if (entity is Polyline3d spatial)
+                            foreach (ObjectId vertexId in spatial)
+                                tracked.Add(vertexId);
                     }
                 }
                 catch (Exception exception) when (IsInputFailure(exception))
@@ -166,29 +228,28 @@ internal static class CivilInput
         }
 
         SurfaceCoverage? coverage = null;
+        string? surfaceDescription = null;
         if (mode == InputMode.Surface2D && sources.Count > 0)
         {
             try
             {
                 DBObject surface = transaction.GetObject(surfaceId, OpenMode.ForRead);
+                if (surface is CivilSurface reference)
+                    surfaceDescription = DescribeSurface(reference, sampling);
                 log.Write("surface_read_started", new
                 {
-                    type = surface is TinSurface ? "tin" : surface is GridSurface ? "grid" : "unsupported"
+                    type = surface is TinSurface ? "tin" : surface is GridSurface ? "grid" : "unsupported",
+                    sampling.Exterior, sampling.Gaps, sampling.LimitMillimetres
                 });
                 document.Editor.WriteMessage("\nReading surface geometry and borders. Press Esc to cancel preparation.");
-                coverage = surface switch
-                {
-                    TinSurface tin => SurfaceCoverage.Read(tin, document.Database),
-                    GridSurface grid => SurfaceCoverage.Read(grid, document.Database),
-                    _ => throw new InvalidOperationException($"Surface type {surface.GetType().Name} is unsupported. Select a TIN or grid surface.")
-                };
+                coverage = ReadCoverage(surface, document.Database);
                 log.Write("surface_read_finished", new { });
             }
             catch (Exception exception) when (IsInputFailure(exception))
             {
                 string reason = $"Continuous coverage on surface {surfaceId.Handle} is unverified. {exception.Message}";
                 rejected.AddRange(sources.Select(source => new RejectedPath(source.Handle, reason)));
-                return new PreparedBatch(paths, rejected);
+                return Complete(surfaceDescription);
             }
         }
 
@@ -209,10 +270,12 @@ internal static class CivilInput
 
                 PreparedPath path = coverage == null
                     ? PathGeometry.Prepare(source, maximumLateralOffset: maximumLateralOffset)
-                    : PathGeometry.Prepare(source, coverage.ElevationAt, coverage.GetBreakFractions,
-                        maximumLateralOffset: maximumLateralOffset);
+                    : coverage.PreparePath(source, maximumLateralOffset, sampling);
+                if (path.Recovery is { } recovery)
+                    document.Editor.WriteMessage($"\n{source.Handle} needs individual review. {DescribeRecovery(recovery)}");
                 paths.Add(path);
-                log.Write("path_ready", new { source.Handle, stations = path.Stations.Count });
+                log.Write("path_ready", new { source.Handle, stations = path.Stations.Count, path.UsesEdgeElevation,
+                    recovery = path.Recovery?.Kind.ToString(), maxSampleDistanceMm = path.Recovery?.Distance * 1000 });
                 shapeLog?.WritePreparedPath(log, path);
 
                 if (forward == null)
@@ -228,40 +291,61 @@ internal static class CivilInput
             }
         }
 
-        return new PreparedBatch(paths, rejected);
+        return Complete(surfaceDescription);
     }
 
-    private static PathSource Read2D(DBObject entity, string handle)
+    internal static string DescribeSurface(CivilSurface surface, SurfaceSampling sampling) =>
+        $"{KerbBuild.Label}  |  Surface {surface.Name}  |  Exterior {(sampling.Exterior ? "on" : "off")}  |  " +
+        $"Gaps {(sampling.Gaps ? "on" : "off")}" + (sampling.Enabled ? $"  |  Limit {sampling.LimitMillimetres} mm" : "");
+
+    internal static string DescribeRecovery(SurfaceRecovery recovery) =>
+        $"{recovery.Summary}. Kerb X={recovery.Source.X:G17}, Y={recovery.Source.Y:G17}. " +
+        $"Surface X={recovery.Reference.X:G17}, Y={recovery.Reference.Y:G17}, Z={recovery.Reference.Z:G12} m.";
+
+    internal static SurfaceCoverage ReadCoverage(DBObject surface, Database database) => surface switch
+    {
+        TinSurface tin => SurfaceCoverage.Read(tin, database),
+        GridSurface grid => SurfaceCoverage.Read(grid, database),
+        _ => throw new InvalidOperationException($"Surface type {surface.GetType().Name} is unsupported. Select a TIN or grid surface.")
+    };
+
+    private static bool IsHorizontal(Polyline line)
+    {
+        Vector3d normal = line.Normal;
+        return normal.X == 0 && normal.Y == 0 && Math.Abs(normal.Z) == 1;
+    }
+
+    internal static PathSource Read2D(DBObject entity, string handle, bool centreline = false)
     {
         if (entity is not Polyline polyline)
             throw new InvalidOperationException("Select a lightweight 2D polyline for surface mode.");
-        if (polyline.Closed)
+        if (polyline.Closed && !centreline)
             throw new InvalidOperationException("Closed polylines are unsupported.");
         if (polyline.NumberOfVertices < 2)
             throw new InvalidOperationException("The polyline needs at least two vertices.");
 
-        Vector3d normal = polyline.Normal;
-        if (normal.X != 0 || normal.Y != 0 || Math.Abs(normal.Z) != 1)
+        if (!IsHorizontal(polyline))
             throw new InvalidOperationException("The lightweight polyline must be horizontal in WCS.");
 
+        double normalZ = polyline.Normal.Z;
         Point3d first = polyline.GetPoint3dAt(0);
         var start = new Point3(first.X, first.Y, 0);
-        var segments = new PathSegment[polyline.NumberOfVertices - 1];
+        var segments = new PathSegment[polyline.NumberOfVertices - (polyline.Closed ? 0 : 1)];
         for (int i = 0; i < segments.Length; i++)
         {
-            Point3d vertex = polyline.GetPoint3dAt(i + 1);
+            Point3d vertex = polyline.GetPoint3dAt((i + 1) % polyline.NumberOfVertices);
             var end = new Point3(vertex.X, vertex.Y, 0);
-            segments[i] = new PathSegment(start, end, normal.Z * polyline.GetBulgeAt(i));
+            segments[i] = new PathSegment(start, end, normalZ * polyline.GetBulgeAt(i));
             start = end;
         }
         return new PathSource(handle, segments);
     }
 
-    private static PathSource Read3D(DBObject entity, string handle, Transaction transaction)
+    private static PathSource Read3D(DBObject entity, string handle, Transaction transaction, bool centreline = false)
     {
         if (entity is not Polyline3d polyline || polyline.PolyType != Poly3dType.SimplePoly)
             throw new InvalidOperationException("Select a standard 3D polyline with straight segments for 3D mode.");
-        if (polyline.Closed)
+        if (polyline.Closed && !centreline)
             throw new InvalidOperationException("Closed polylines are unsupported.");
 
         var points = new List<Point3>();
@@ -273,6 +357,8 @@ internal static class CivilInput
         }
         if (points.Count < 2)
             throw new InvalidOperationException("The polyline needs at least two vertices.");
+        if (polyline.Closed)
+            points.Add(points[0]);
 
         var segments = new PathSegment[points.Count - 1];
         for (int i = 0; i < segments.Length; i++)
@@ -302,7 +388,7 @@ internal static class CivilInput
         return true;
     }
 
-    private static bool IsInputFailure(Exception exception) =>
+    internal static bool IsInputFailure(Exception exception) =>
         exception is AcadException { ErrorStatus: not AcadErrorStatus.UserBreak }
             or ArgumentException or InvalidOperationException or ArithmeticException;
 }
